@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "AP-FBO Facebook Group Relay Bridge",
+  "version": "1.0.0",
+  "description": "Manifest V3 browser runner for AP-FBO: executes Facebook Group posting queues sequentially using your logged-in browser session.",
+  "permissions": ["tabs", "storage", "scripting"],
+  "host_permissions": ["https://www.facebook.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.facebook.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

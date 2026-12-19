@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+:root {
+  --page-bg: #f0f2f5;
+  --frame: #1877f2;
+  --frame-deep: #1c1e21;
+  --stage: #e7f3ff;
+  --surface: #ffffff;
+  --ink: #050505;
+  --muted: #65676b;
+  --border: #dadde1;
+  --accent: #1877f2;
+  --accent-hover: #166fe5;
+  --safe: #31a24c;
+  --warn: #f5b914;
+  --danger: #e41e3f;
+}
+
+@layer base {
+  body {
+    font-family: 'Inter', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--page-bg);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* Velvet Shield architectural concave fillets for cut-out tabs */
+.concave-fillet-br {
+  position: relative;
+}
+.concave-fillet-br::after {
+  content: '';
+  position: absolute;
+  right: -20px;
+  bottom: 0;
+  width: 20px;
+  height: 20px;
+  background: radial-gradient(circle at 100% 0, transparent 20px, var(--frame) 20.5px);
+  pointer-events: none;
+}
+
+.concave-fillet-bl {
+  position: relative;
+}
+.concave-fillet-bl::before {
+  content: '';
+  position: absolute;
+  left: -20px;
+  bottom: 0;
+  width: 20px;
+  height: 20px;
+  background: radial-gradient(circle at 0 0, transparent 20px, var(--frame) 20.5px);
+  pointer-events: none;
+}
+
+.concave-fillet-stage-tr {
+  position: relative;
+}
+.concave-fillet-stage-tr::after {
+  content: '';
+  position: absolute;
+  right: -20px;
+  top: 0;
+  width: 20px;
+  height: 20px;
+  background: radial-gradient(circle at 100% 100%, transparent 20px, var(--surface) 20.5px);
+  pointer-events: none;
+}
+
+/* Marquee strip animation */
+@keyframes ap-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-marquee {
+  display: flex;
+  width: max-content;
+  animation: ap-marquee 32s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
+
+/* Subtle custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #ccd0d5;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #8d949e;
+}
