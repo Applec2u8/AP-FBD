@@ -18,11 +18,23 @@
 
 @layer base {
   body {
-    font-family: 'Inter', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: 'Inter', 'Noto Sans Thai', 'Noto Sans Lao', -apple-system, BlinkMacSystemFont, sans-serif;
     background-color: var(--page-bg);
     color: var(--ink);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  html:lang(th) body {
+    font-family: 'Noto Sans Thai', 'Inter', 'Noto Sans Lao', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  html:lang(lo) body {
+    font-family: 'Noto Sans Lao', 'Inter', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  html:lang(en) body {
+    font-family: 'Inter', 'Noto Sans Thai', 'Noto Sans Lao', -apple-system, BlinkMacSystemFont, sans-serif;
   }
 }
 
