@@ -1,4 +1,4 @@
--- AP-FBO (Facebook Group Relay & Automation Dashboard)
+-- AP-FBD (Facebook Group Relay & Automation Dashboard)
 -- Supabase PostgreSQL Schema
 
 create extension if not exists "pgcrypto";
@@ -88,6 +88,48 @@ create index if not exists idx_job_items_run on public.job_items(job_run_id);
 create index if not exists idx_job_runs_created on public.job_runs(created_at desc);
 create index if not exists idx_job_item_retries_item on public.job_item_retries(job_item_id, created_at desc);
 create index if not exists idx_job_item_retries_req on public.job_item_retries(request_id);
+
+-- 8. Storage Bucket for Template Media (prevents DB statement timeout from large base64 payloads)
+insert into storage.buckets (id, name, public)
+values ('template-media', 'template-media', true)
+on conflict (id) do nothing;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'Public read template-media'
+  ) then
+    create policy "Public read template-media" on storage.objects for select using (bucket_id = 'template-media');
+  end if;
+  if not exists (
+    select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'Public insert template-media'
+  ) then
+    create policy "Public insert template-media" on storage.objects for insert with check (bucket_id = 'template-media');
+  end if;
+  if not exists (
+    select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'Public update template-media'
+  ) then
+    create policy "Public update template-media" on storage.objects for update using (bucket_id = 'template-media');
+  end if;
+end $$;
+
+-- 9. Template Media Index Map (per-template SHA-256 deduplication)
+create table if not exists public.template_media_index (
+  id uuid primary key default gen_random_uuid(),
+  template_id uuid not null references public.templates(id) on delete cascade,
+  content_sha256 text not null,
+  storage_path text not null,
+  public_url text not null default '',
+  file_name text not null default '',
+  media_type text not null default 'image',
+  file_size bigint not null default 0,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now(),
+  constraint uq_template_media_sha256 unique (template_id, content_sha256)
+);
+
+create index if not exists idx_template_media_index_sort
+  on public.template_media_index(template_id, sort_order);
 
 -- Optional RLS policies (enable and customize for authenticated multi-user setups)
 -- alter table public.templates enable row level security;

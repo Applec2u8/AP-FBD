@@ -13,22 +13,26 @@ import {
   AlertTriangle,
   RotateCcw,
   History,
+  Trash2,
+  X,
+  PanelTopClose,
 } from 'lucide-react';
 import AntiSpamGuard from '../AntiSpamGuard';
 import ActionButton from '../ActionButton';
 import { DEFAULT_ANTI_SPAM } from '../../data/mockData';
 import { evaluateAntiSpamRisk, resolveTemplateText } from '../../utils/templateEngine';
 import { useLocalDraft } from '../../hooks/useLocalDraft';
+import { useI18n } from '../../contexts/I18nContext';
 
 const STATUS_BADGE = {
-  pending: { label: 'รอคิว', cls: 'bg-[#f0f2f5] text-[#65676b]', icon: Clock },
-  running: { label: 'กำลังโพสต์', cls: 'bg-[#e7f3ff] text-[#1877f2]', icon: Loader2 },
-  paused: { label: 'พักชั่วคราว', cls: 'bg-[#f5b914]/15 text-[#9a6b00]', icon: Pause },
-  success: { label: 'สำเร็จ', cls: 'bg-[#31a24c]/15 text-[#31a24c]', icon: CheckCircle2 },
-  completed: { label: 'เสร็จสิ้น', cls: 'bg-[#31a24c]/15 text-[#31a24c]', icon: CheckCircle2 },
-  failed: { label: 'ล้มเหลว', cls: 'bg-[#e41e3f]/10 text-[#e41e3f]', icon: XCircle },
-  stopped: { label: 'หยุดฉุกเฉิน', cls: 'bg-[#e41e3f]/10 text-[#e41e3f]', icon: OctagonX },
-  skipped: { label: 'ข้าม', cls: 'bg-[#f0f2f5] text-[#65676b]', icon: SkipForward },
+  pending: { key: 'campaigns.status.pending', cls: 'bg-[#f0f2f5] text-[#65676b]', icon: Clock },
+  running: { key: 'campaigns.status.running', cls: 'bg-[#e7f3ff] text-[#1877f2]', icon: Loader2 },
+  paused: { key: 'campaigns.status.paused', cls: 'bg-[#f5b914]/15 text-[#9a6b00]', icon: Pause },
+  success: { key: 'campaigns.status.success', cls: 'bg-[#31a24c]/15 text-[#31a24c]', icon: CheckCircle2 },
+  completed: { key: 'campaigns.status.completed', cls: 'bg-[#31a24c]/15 text-[#31a24c]', icon: CheckCircle2 },
+  failed: { key: 'campaigns.status.failed', cls: 'bg-[#e41e3f]/10 text-[#e41e3f]', icon: XCircle },
+  stopped: { key: 'campaigns.status.stopped', cls: 'bg-[#e41e3f]/10 text-[#e41e3f]', icon: OctagonX },
+  skipped: { key: 'campaigns.status.skipped', cls: 'bg-[#f0f2f5] text-[#65676b]', icon: SkipForward },
 };
 
 export default function CampaignsTab({
@@ -44,10 +48,19 @@ export default function CampaignsTab({
   onPauseRun,
   onResumeRun,
   onStopRun,
+  onDeleteRuns,
+  onClearAllRuns,
+  onCloseRunTabs,
+  onNotify,
 }) {
+  const { t, translateSystemNote } = useI18n();
   const [dispatching, setDispatching] = useState(false);
   const [retryingItemId, setRetryingItemId] = useState(null);
   const [controlBusyId, setControlBusyId] = useState(null);
+  const [selectedRunIds, setSelectedRunIds] = useState([]);
+  const [deletingSelected, setDeletingSelected] = useState(false);
+  const [confirmClearModal, setConfirmClearModal] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
 
   const [draft, setDraft] = useLocalDraft('ap_fbo_campaign_draft', {
     mode: 'template',
@@ -61,9 +74,11 @@ export default function CampaignsTab({
     },
     selectedCategoryId: categories[0]?.id || '',
     antiSpam: { ...DEFAULT_ANTI_SPAM },
+    dryRun: true,
   });
 
   const { mode, selectedTemplateId, oneOff, selectedCategoryId, antiSpam } = draft;
+  const dryRun = draft.dryRun !== undefined ? Boolean(draft.dryRun) : true;
   const setField = (key, val) => setDraft((prev) => ({ ...prev, [key]: val }));
 
   const effectiveTemplateId = selectedTemplateId || templates[0]?.id || '';
@@ -100,8 +115,10 @@ export default function CampaignsTab({
 
       await onStartCampaign({
         campaignTitle: `${activeTemplate.title || 'One-Off Post'} → ${categoryName}`,
+        templateId: activeTemplate.id || 'oneoff',
         items,
         antiSpam,
+        dryRun,
       });
     } finally {
       setDispatching(false);
@@ -117,10 +134,10 @@ export default function CampaignsTab({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-lg font-bold text-[#050505]">
-                สร้างโพสต์ &amp; เริ่มงาน (Campaign Runner)
+                {t('campaigns.title')}
               </h2>
               <p className="text-xs text-[#65676b]">
-                เลือกเทมเพลตหรือพิมพ์โพสต์ด่วน ผูกกับหมวดหมู่กลุ่ม แล้วส่งคิวเข้า Extension
+                {t('campaigns.subtitle')}
               </p>
             </div>
             <div className="flex rounded-full border border-[#dadde1] bg-white p-0.5">
@@ -131,7 +148,7 @@ export default function CampaignsTab({
                   mode === 'template' ? 'bg-[#1877f2] text-white' : 'text-[#65676b]'
                 }`}
               >
-                ใช้เทมเพลต
+                {t('campaigns.useTemplate')}
               </button>
               <button
                 type="button"
@@ -140,23 +157,23 @@ export default function CampaignsTab({
                   mode === 'oneoff' ? 'bg-[#1877f2] text-white' : 'text-[#65676b]'
                 }`}
               >
-                โพสต์ด่วน (One-off)
+                {t('campaigns.oneOff')}
               </button>
             </div>
           </div>
 
           {mode === 'template' ? (
             <div>
-              <label className="text-xs font-semibold text-[#050505]">เลือกเทมเพลต</label>
+              <label className="text-xs font-semibold text-[#050505]">{t('campaigns.selectTemplate')}</label>
               <select
                 value={effectiveTemplateId}
                 onChange={(e) => setField('selectedTemplateId', e.target.value)}
                 className="mt-1.5 w-full rounded-xl border border-[#dadde1] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#1877f2]"
               >
-                {templates.length === 0 && <option value="">-- ยังไม่มีเทมเพลต --</option>}
-                {templates.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    [{t.category}] {t.title} (สื่อ {t.media?.length || 0} ไฟล์)
+                {templates.length === 0 && <option value="">{t('campaigns.noTemplates')}</option>}
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    [{tpl.category}] {tpl.title} ({t('campaigns.mediaFiles', { count: tpl.media?.length || 0 })})
                   </option>
                 ))}
               </select>
@@ -187,40 +204,67 @@ export default function CampaignsTab({
           {/* Target Group Category */}
           <div>
             <label className="text-xs font-semibold text-[#050505]">
-              หมวดหมู่กลุ่มเป้าหมาย
+              {t('campaigns.targetCategory')}
             </label>
             <select
               value={effectiveCategoryId}
               onChange={(e) => setField('selectedCategoryId', e.target.value)}
               className="mt-1.5 w-full rounded-xl border border-[#dadde1] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#1877f2]"
             >
-              {categories.length === 0 && <option value="">-- ยังไม่มีหมวดหมู่กลุ่ม --</option>}
+              {categories.length === 0 && <option value="">{t('campaigns.noCategories')}</option>}
               {categories.map((c) => {
                 const cnt = groups.filter((g) => g.category_id === c.id && g.enabled).length;
                 return (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({cnt} กลุ่มที่เปิดใช้)
+                    {c.name} ({t('campaigns.enabledGroupsCount', { count: cnt })})
                   </option>
                 );
               })}
             </select>
             <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#65676b]">
               <span>
-                เป้าหมาย: <strong className="text-[#050505]">{targetGroups.length}</strong> กลุ่ม
+                {t('campaigns.targetsLabel')} <strong className="text-[#050505]">{targetGroups.length}</strong> {t('campaigns.groupsUnit')}
               </span>
               {approvalCount > 0 && (
                 <span className="inline-flex items-center gap-1 text-[#9a6b00]">
                   <AlertTriangle className="h-3.5 w-3.5" />
-                  มี {approvalCount} กลุ่มที่แอดมินต้องอนุมัติ
+                  {t('campaigns.approvalNotice', { count: approvalCount })}
                 </span>
               )}
               {!extensionConnected && (
                 <span className="inline-flex items-center gap-1 font-medium text-[#e41e3f]">
                   <XCircle className="h-3.5 w-3.5" />
-                  ไม่พบ Extension — หากกดส่งจะบันทึกสถานะ failed (extension_not_connected)
+                  {t('campaigns.extNotConnectedWarn')}
                 </span>
               )}
             </div>
+          </div>
+
+          {/* Dry-Run Mode Switch */}
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${
+              dryRun
+                ? 'border-[#f5b914]/40 bg-[#f5b914]/10 text-[#7a5400]'
+                : 'border-[#31a24c]/40 bg-[#31a24c]/10 text-[#1b6e2d]'
+            }`}
+          >
+            <div>
+              <p className="font-semibold">
+                {t('campaigns.dryRunTitle')}
+              </p>
+              <p className="text-[11px] opacity-85">
+                {dryRun ? t('campaigns.dryRunOnDesc') : t('campaigns.dryRunOffDesc')}
+              </p>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 font-semibold">
+              <input
+                type="checkbox"
+                checked={dryRun}
+                onChange={(e) => setField('dryRun', e.target.checked)}
+                className="h-4 w-4 accent-[#1877f2]"
+              />
+              <span>{dryRun ? t('campaigns.dryRunOnLabel') : t('campaigns.dryRunOffLabel')}</span>
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
@@ -228,24 +272,24 @@ export default function CampaignsTab({
               type="button"
               onClick={() =>
                 activeTemplate &&
-                onOpenPreview(activeTemplate, targetGroups[0]?.label || 'กลุ่มตัวอย่าง')
+                onOpenPreview(activeTemplate, targetGroups[0]?.label || 'Group')
               }
               className="inline-flex items-center gap-1.5 rounded-full border border-[#1877f2] bg-white px-4 py-2 text-xs font-semibold text-[#1877f2] hover:bg-[#e7f3ff]"
             >
               <Eye className="h-4 w-4" />
-              ดูตัวอย่างผลลัพธ์
+              {t('campaigns.previewResult')}
             </button>
 
             <ActionButton
               type="button"
               loading={dispatching}
-              progressText="กำลังส่งคิว..."
+              progressText={t('campaigns.sendingQueue')}
               disabled={targetGroups.length === 0 || isBlockedByRed}
               onClick={handleDispatch}
               className="rounded-full bg-[#1877f2] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#166fe5]"
             >
               <Rocket className="mr-1 inline h-4 w-4" />
-              Post Now
+              {t('campaigns.postNow')}
             </ActionButton>
           </div>
         </div>
@@ -262,20 +306,80 @@ export default function CampaignsTab({
 
       {/* Live Queue Monitor */}
       <div className="space-y-4 rounded-[24px] border border-[#dadde1] bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-base font-bold text-[#050505]">
-              Live Queue Monitor (สถานะคิวและผลลัพธ์รายกลุ่ม)
+              {t('campaigns.monitorTitle')}
             </h3>
             <p className="text-xs text-[#65676b]">
-              ดึงข้อมูลจริงจาก Supabase (job_runs &amp; job_items) พร้อมปุ่ม Retry รายกลุ่ม
+              {t('campaigns.monitorSub')}
             </p>
           </div>
+
+          {jobRuns.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#dadde1] bg-[#f0f2f5] px-3 py-1.5 text-xs font-medium text-[#050505]">
+                <input
+                  type="checkbox"
+                  checked={
+                    jobRuns.length > 0 && selectedRunIds.length === jobRuns.length
+                  }
+                  onChange={(e) =>
+                    setSelectedRunIds(
+                      e.target.checked ? jobRuns.map((r) => r.id) : []
+                    )
+                  }
+                  className="h-3.5 w-3.5 accent-[#1877f2]"
+                />
+                <span>{t('campaigns.selectAll', { count: jobRuns.length })}</span>
+              </label>
+
+              {selectedRunIds.length > 0 && (
+                <ActionButton
+                  type="button"
+                  loading={deletingSelected}
+                  progressText={t('campaigns.deleting')}
+                  onClick={async () => {
+                    setDeletingSelected(true);
+                    try {
+                      await onDeleteRuns(selectedRunIds);
+                      onNotify?.({
+                        type: 'success',
+                        title: t('campaigns.deleteSelected', { count: selectedRunIds.length }),
+                      });
+                      setSelectedRunIds([]);
+                    } catch (err) {
+                      onNotify?.({
+                        type: 'error',
+                        title: t('campaigns.status.failed'),
+                        rawError: err?.message,
+                      });
+                    } finally {
+                      setDeletingSelected(false);
+                    }
+                  }}
+                  className="rounded-full bg-[#e41e3f] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#c81835]"
+                >
+                  <Trash2 className="mr-1 inline h-3.5 w-3.5" />
+                  {t('campaigns.deleteSelected', { count: selectedRunIds.length })}
+                </ActionButton>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setConfirmClearModal(true)}
+                className="inline-flex items-center gap-1 rounded-full border border-[#e41e3f]/40 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#e41e3f] hover:bg-[#e41e3f]/10"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {t('campaigns.clearAllBtn')}
+              </button>
+            </div>
+          )}
         </div>
 
         {jobRuns.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[#dadde1] py-10 text-center text-xs text-[#65676b]">
-            ยังไม่มีประวัติการรันคิวในฐานข้อมูล
+            {t('campaigns.noRuns')}
           </div>
         ) : (
           <div className="space-y-4">
@@ -292,6 +396,18 @@ export default function CampaignsTab({
                   {/* Run Header */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#dadde1] bg-white px-4 py-3">
                     <div className="flex flex-wrap items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={selectedRunIds.includes(run.id)}
+                        onChange={(e) => {
+                          setSelectedRunIds((prev) =>
+                            e.target.checked
+                              ? [...prev, run.id]
+                              : prev.filter((id) => id !== run.id)
+                          );
+                        }}
+                        className="h-4 w-4 accent-[#1877f2]"
+                      />
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${badge.cls}`}
                       >
@@ -300,13 +416,13 @@ export default function CampaignsTab({
                             run.status === 'running' ? 'animate-spin' : ''
                           }`}
                         />
-                        {badge.label}
+                        {t(badge.key)}
                       </span>
                       <span className="text-sm font-semibold text-[#050505]">
                         {run.campaign_title}
                       </span>
                       <span className="text-xs text-[#65676b]">
-                        ({successCount}/{run.items.length} สำเร็จ)
+                        {t('campaigns.successRatio', { ok: successCount, total: run.items.length })}
                       </span>
                     </div>
 
@@ -327,7 +443,7 @@ export default function CampaignsTab({
                           className="rounded-full border border-[#f5b914] bg-[#f5b914]/15 px-3 py-1 text-xs font-semibold text-[#9a6b00] hover:bg-[#f5b914]/25"
                         >
                           <Pause className="mr-1 inline h-3.5 w-3.5" />
-                          Pause
+                          {t('campaigns.pause')}
                         </ActionButton>
                       )}
                       {run.status === 'paused' && (
@@ -345,7 +461,7 @@ export default function CampaignsTab({
                           className="rounded-full border border-[#31a24c] bg-[#31a24c]/15 px-3 py-1 text-xs font-semibold text-[#31a24c] hover:bg-[#31a24c]/25"
                         >
                           <Play className="mr-1 inline h-3.5 w-3.5" />
-                          Resume
+                          {t('campaigns.resume')}
                         </ActionButton>
                       )}
                       {(run.status === 'running' || run.status === 'paused') && (
@@ -363,9 +479,48 @@ export default function CampaignsTab({
                           className="rounded-full bg-[#e41e3f] px-3 py-1 text-xs font-semibold text-white hover:bg-[#c81835]"
                         >
                           <OctagonX className="mr-1 inline h-3.5 w-3.5" />
-                          Kill-Switch หยุดทันที
+                          {t('campaigns.killSwitch')}
                         </ActionButton>
                       )}
+                      {extensionConnected && (
+                        <button
+                          type="button"
+                          onClick={() => onCloseRunTabs?.(run.id)}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#dadde1] bg-white px-3 py-1 text-xs font-medium text-[#65676b] hover:bg-[#f0f2f5] hover:text-[#050505]"
+                        >
+                          <PanelTopClose className="h-3.5 w-3.5" />
+                          {t('campaigns.closeTabsBtn')}
+                        </button>
+                      )}
+                      <ActionButton
+                        type="button"
+                        loading={controlBusyId === `del-${run.id}`}
+                        progressText={t('campaigns.deleting')}
+                        onClick={async () => {
+                          setControlBusyId(`del-${run.id}`);
+                          try {
+                            await onDeleteRuns([run.id]);
+                            setSelectedRunIds((prev) => prev.filter((id) => id !== run.id));
+                            onNotify?.({
+                              type: 'success',
+                              title: t('campaigns.deleteRunBtn'),
+                              message: run.campaign_title,
+                            });
+                          } catch (err) {
+                            onNotify?.({
+                              type: 'error',
+                              title: t('campaigns.status.failed'),
+                              rawError: err?.message,
+                            });
+                          } finally {
+                            setControlBusyId(null);
+                          }
+                        }}
+                        className="rounded-full border border-[#e41e3f]/30 bg-white px-3 py-1 text-xs font-semibold text-[#e41e3f] hover:bg-[#e41e3f]/10"
+                      >
+                        <Trash2 className="mr-1 inline h-3.5 w-3.5" />
+                        {t('campaigns.deleteRunBtn')}
+                      </ActionButton>
                     </div>
                   </div>
 
@@ -374,6 +529,7 @@ export default function CampaignsTab({
                     {run.items.map((item) => {
                       const itemBadge = STATUS_BADGE[item.status] || STATUS_BADGE.pending;
                       const ItemIcon = itemBadge.icon;
+                      const translatedNote = translateSystemNote(item.error_note);
                       return (
                         <div
                           key={item.id}
@@ -388,15 +544,16 @@ export default function CampaignsTab({
                             </p>
                           </div>
                           <div className="flex items-center gap-2">
-                            {item.error_note && (
+                            {translatedNote.label && (
                               <span
+                                title={translatedNote.raw || undefined}
                                 className={`rounded-full px-2.5 py-0.5 text-[11px] ${
                                   item.status === 'failed'
                                     ? 'bg-[#e41e3f]/10 font-mono text-[#e41e3f]'
                                     : 'bg-[#f5b914]/15 text-[#9a6b00]'
                                 }`}
                               >
-                                {item.error_note}
+                                {translatedNote.label}
                               </span>
                             )}
                             <span
@@ -407,18 +564,18 @@ export default function CampaignsTab({
                                   item.status === 'running' ? 'animate-spin' : ''
                                 }`}
                               />
-                              {itemBadge.label}
+                              {t(itemBadge.key)}
                             </span>
 
                             {(item.status === 'failed' || item.status === 'skipped') && (
                               <ActionButton
                                 type="button"
                                 loading={retryingItemId === item.id}
-                                progressText="กำลัง Retry..."
+                                progressText={t('campaigns.retryingBtn')}
                                 onClick={async () => {
                                   setRetryingItemId(item.id);
                                   try {
-                                    await onRetryItem(run, item, antiSpam);
+                                    await onRetryItem(run, item, antiSpam, dryRun);
                                   } finally {
                                     setRetryingItemId(null);
                                   }
@@ -426,7 +583,7 @@ export default function CampaignsTab({
                                 className="rounded-full border border-[#1877f2] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#1877f2] hover:bg-[#e7f3ff]"
                               >
                                 <RotateCcw className="mr-1 inline h-3 w-3" />
-                                Retry
+                                {t('campaigns.retryBtn')}
                               </ActionButton>
                             )}
                           </div>
@@ -446,28 +603,28 @@ export default function CampaignsTab({
         <div className="flex items-center gap-2">
           <History className="h-4 w-4 text-[#1877f2]" />
           <h3 className="text-base font-bold text-[#050505]">
-            Request / Retry Log (job_item_retries)
+            {t('campaigns.retryLogTitle')}
           </h3>
           <span className="rounded-full bg-[#f0f2f5] px-2.5 py-0.5 text-xs font-medium text-[#65676b]">
-            {retryLogs.length} รายการ
+            {t('campaigns.retryLogCount', { count: retryLogs.length })}
           </span>
         </div>
 
         {retryLogs.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[#dadde1] py-8 text-center text-xs text-[#65676b]">
-            ยังไม่มีประวัติการส่ง Request / Retry
+            {t('campaigns.noRetryLogs')}
           </div>
         ) : (
           <div className="overflow-x-auto rounded-2xl border border-[#dadde1]">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#f0f2f5] text-[#65676b]">
                 <tr>
-                  <th className="px-3.5 py-2.5 font-semibold">Request ID</th>
-                  <th className="px-3.5 py-2.5 font-semibold">เวลา</th>
-                  <th className="px-3.5 py-2.5 font-semibold">รอบที่</th>
-                  <th className="px-3.5 py-2.5 font-semibold">กลุ่มเป้าหมาย</th>
-                  <th className="px-3.5 py-2.5 font-semibold">สถานะ Bridge</th>
-                  <th className="px-3.5 py-2.5 font-semibold">ผลตอบกลับ (Response Note)</th>
+                  <th className="px-3.5 py-2.5 font-semibold">{t('campaigns.colReqId')}</th>
+                  <th className="px-3.5 py-2.5 font-semibold">{t('campaigns.colTime')}</th>
+                  <th className="px-3.5 py-2.5 font-semibold">{t('campaigns.colAttempt')}</th>
+                  <th className="px-3.5 py-2.5 font-semibold">{t('campaigns.colTarget')}</th>
+                  <th className="px-3.5 py-2.5 font-semibold">{t('campaigns.colStatus')}</th>
+                  <th className="px-3.5 py-2.5 font-semibold">{t('campaigns.colResponse')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#dadde1]">
@@ -508,6 +665,69 @@ export default function CampaignsTab({
           </div>
         )}
       </div>
+
+      {/* Confirm Clear All Runs Modal */}
+      {confirmClearModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1e21]/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md space-y-4 rounded-[24px] border border-[#dadde1] bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#050505]">
+                  {t('campaigns.clearModalTitle')}
+                </h3>
+                <p className="mt-1 text-xs text-[#65676b]">
+                  {t('campaigns.clearModalDesc')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmClearModal(false)}
+                className="rounded-full p-1 text-[#65676b] hover:bg-[#f0f2f5]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={clearingAll}
+                onClick={() => setConfirmClearModal(false)}
+                className="rounded-full border border-[#dadde1] px-4 py-2 text-xs font-semibold text-[#050505] hover:bg-[#f0f2f5]"
+              >
+                {t('groups.cancel')}
+              </button>
+              <ActionButton
+                type="button"
+                loading={clearingAll}
+                progressText={t('campaigns.clearing')}
+                onClick={async () => {
+                  setClearingAll(true);
+                  try {
+                    await onClearAllRuns();
+                    setSelectedRunIds([]);
+                    setConfirmClearModal(false);
+                    onNotify?.({
+                      type: 'success',
+                      title: t('campaigns.confirmClearAll'),
+                    });
+                  } catch (err) {
+                    onNotify?.({
+                      type: 'error',
+                      title: t('campaigns.status.failed'),
+                      rawError: err?.message,
+                    });
+                  } finally {
+                    setClearingAll(false);
+                  }
+                }}
+                className="rounded-full bg-[#e41e3f] px-5 py-2 text-xs font-semibold text-white hover:bg-[#c81835]"
+              >
+                {t('campaigns.confirmClearAll')}
+              </ActionButton>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

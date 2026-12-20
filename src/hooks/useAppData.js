@@ -29,7 +29,7 @@ export function useAppData() {
   const [dbError, setDbError] = useState(null);
   const [isLoading, setIsLoading] = useState(isSupabaseConfigured);
 
-  const loadAllFromSupabase = useCallback(async () => {
+  const hydrateAppData = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) {
       setSyncStatus('unconfigured');
       setIsLoading(false);
@@ -54,32 +54,43 @@ export function useAppData() {
             .limit(100),
         ]);
 
-      const firstError =
-        tplRes.error ||
-        catRes.error ||
-        grpRes.error ||
-        ruleRes.error ||
-        runRes.error ||
-        itemRes.error ||
-        retryRes.error;
+      const tableErrors = [
+        tplRes.error && { table: 'templates', error: tplRes.error },
+        catRes.error && { table: 'group_categories', error: catRes.error },
+        grpRes.error && { table: 'facebook_groups', error: grpRes.error },
+        ruleRes.error && { table: 'relay_rules', error: ruleRes.error },
+        runRes.error && { table: 'job_runs', error: runRes.error },
+        itemRes.error && { table: 'job_items', error: itemRes.error },
+        retryRes.error && { table: 'job_item_retries', error: retryRes.error },
+      ].filter(Boolean);
 
-      if (firstError) {
-        throw firstError;
+      if (!tplRes.error) setTemplates(tplRes.data || []);
+      if (!catRes.error) setCategories(catRes.data || []);
+      if (!grpRes.error) setGroups(grpRes.data || []);
+      if (!ruleRes.error) setRelayRules(ruleRes.data || []);
+
+      if (!runRes.error) {
+        const itemsByRun = (!itemRes.error ? itemRes.data || [] : []).reduce(
+          (acc, item) => {
+            acc[item.job_run_id] = acc[item.job_run_id] || [];
+            acc[item.job_run_id].push(item);
+            return acc;
+          },
+          {}
+        );
+        setJobRuns(
+          (runRes.data || []).map((r) => ({ ...r, items: itemsByRun[r.id] || [] }))
+        );
       }
 
-      setTemplates(tplRes.data || []);
-      setCategories(catRes.data || []);
-      setGroups(grpRes.data || []);
-      setRelayRules(ruleRes.data || []);
+      if (!retryRes.error) setRetryLogs(retryRes.data || []);
 
-      const itemsByRun = (itemRes.data || []).reduce((acc, item) => {
-        acc[item.job_run_id] = acc[item.job_run_id] || [];
-        acc[item.job_run_id].push(item);
-        return acc;
-      }, {});
-      setJobRuns((runRes.data || []).map((r) => ({ ...r, items: itemsByRun[r.id] || [] })));
-      setRetryLogs(retryRes.data || []);
-      setSyncStatus('connected');
+      if (tableErrors.length > 0) {
+        setSyncStatus('error');
+        setDbError(JSON.stringify(tableErrors, null, 2));
+      } else {
+        setSyncStatus('connected');
+      }
     } catch (err) {
       setSyncStatus('error');
       setDbError(formatRawError(err));
@@ -89,8 +100,8 @@ export function useAppData() {
   }, []);
 
   useEffect(() => {
-    loadAllFromSupabase();
-  }, [loadAllFromSupabase]);
+    hydrateAppData();
+  }, [hydrateAppData]);
 
   const testDbConnection = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) {
@@ -132,8 +143,7 @@ export function useAppData() {
         return { ok: false, rawError, results };
       }
 
-      setSyncStatus('connected');
-      setDbError(null);
+      await hydrateAppData();
       return { ok: true, results };
     } catch (err) {
       const rawError = formatRawError(err);
@@ -141,7 +151,7 @@ export function useAppData() {
       setDbError(rawError);
       return { ok: false, rawError };
     }
-  }, []);
+  }, [hydrateAppData]);
 
   const assertSupabase = () => {
     if (!isSupabaseConfigured || !supabase) {
@@ -443,6 +453,79 @@ export function useAppData() {
     return data;
   }, []);
 
+  const deleteJobRuns = useCallback(
+    async (runIds) => {
+      assertSupabase();
+      const ids = (runIds || []).filter(Boolean);
+      if (ids.length === 0) return;
+
+      const removedItemIds = new Set(
+        jobRuns
+          .filter((r) => ids.includes(r.id))
+          .flatMap((r) => (r.items || []).map((it) => it.id))
+      );
+
+      const { data, error } = await supabase
+        .from('job_runs')
+        .delete()
+        .in('id', ids)
+        .select('id');
+
+      if (error) {
+        setDbError(formatRawError(error));
+        throw error;
+      }
+
+      if (!data || data.length === 0) {
+        const msg =
+          'ลบใน Supabase ไม่สำเร็จ (0 rows deleted — กรุณาตรวจสอบ RLS DELETE policy ของตาราง job_runs)';
+        setDbError(msg);
+        throw new Error(msg);
+      }
+
+      const deletedIds = new Set(data.map((d) => d.id));
+      setJobRuns((prev) => prev.filter((r) => !deletedIds.has(r.id)));
+      setRetryLogs((prev) => prev.filter((l) => !removedItemIds.has(l.job_item_id)));
+    },
+    [jobRuns]
+  );
+
+  const clearAllJobRuns = useCallback(async () => {
+    assertSupabase();
+    const currentIds = jobRuns.map((r) => r.id);
+    if (currentIds.length === 0) {
+      setJobRuns([]);
+      setRetryLogs([]);
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('job_runs')
+      .delete()
+      .in('id', currentIds)
+      .select('id');
+
+    if (error) {
+      setDbError(formatRawError(error));
+      throw error;
+    }
+
+    if (!data || data.length === 0) {
+      const msg =
+        'เคลียร์ใน Supabase ไม่สำเร็จ (0 rows deleted — กรุณาตรวจสอบ RLS DELETE policy ของตาราง job_runs)';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+
+    const deletedIds = new Set(data.map((d) => d.id));
+    setJobRuns((prev) => prev.filter((r) => !deletedIds.has(r.id)));
+    if (deletedIds.size === currentIds.length) {
+      setRetryLogs([]);
+    } else {
+      await hydrateAppData();
+    }
+  }, [jobRuns, hydrateAppData]);
+
   return {
     templates,
     categories,
@@ -453,7 +536,8 @@ export function useAppData() {
     syncStatus,
     dbError,
     isLoading,
-    reloadAll: loadAllFromSupabase,
+    reloadAll: hydrateAppData,
+    hydrateAppData,
     testDbConnection,
     saveTemplate,
     deleteTemplate,
@@ -469,5 +553,7 @@ export function useAppData() {
     updateJobItemStatus,
     logRetryAttempt,
     updateRetryAttempt,
+    deleteJobRuns,
+    clearAllJobRuns,
   };
 }

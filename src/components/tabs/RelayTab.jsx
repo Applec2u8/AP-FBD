@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Repeat,
   CalendarClock,
@@ -7,12 +7,477 @@ import {
   Play,
   AlertCircle,
   Power,
+  Settings,
+  ShieldCheck,
+  Zap,
+  FlaskConical,
+  Radio,
 } from 'lucide-react';
 import AntiSpamGuard from '../AntiSpamGuard';
 import ActionButton from '../ActionButton';
 import { DEFAULT_ANTI_SPAM } from '../../data/mockData';
 import { evaluateAntiSpamRisk } from '../../utils/templateEngine';
 import { useLocalDraft } from '../../hooks/useLocalDraft';
+import { useI18n } from '../../contexts/I18nContext';
+
+function normalizeDelayConfig(cfg) {
+  const clampedMin = Math.max(5, Math.round(Number(cfg?.minDelaySec ?? 5)) || 5);
+  return {
+    ...cfg,
+    minDelaySec: clampedMin,
+    maxDelaySec: clampedMin * 2,
+  };
+}
+
+function RelayRuleCard({
+  rule,
+  tpl,
+  cat,
+  onSaveRelayRule,
+  onDeleteRelayRule,
+  onRunRuleNow,
+  onNotify,
+}) {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const [busyAction, setBusyAction] = useState(null);
+  const [ruleConfig, setRuleConfig] = useState(() =>
+    normalizeDelayConfig({
+      ...DEFAULT_ANTI_SPAM,
+      batchCooldownEnabled: true,
+      autoStopOnError: true,
+      ...(rule.anti_spam || {}),
+    })
+  );
+
+  useEffect(() => {
+    setRuleConfig(
+      normalizeDelayConfig({
+        ...DEFAULT_ANTI_SPAM,
+        batchCooldownEnabled: true,
+        autoStopOnError: true,
+        ...(rule.anti_spam || {}),
+      })
+    );
+  }, [rule]);
+
+  const isDryRun = ruleConfig.dryRun !== undefined ? Boolean(ruleConfig.dryRun) : true;
+  const isAntiSpamOn = ruleConfig.enabled !== false;
+
+  const handleToggleDryRun = async () => {
+    if (busyAction) return;
+    const nextDryRun = !isDryRun;
+    const nextAntiSpam = { ...ruleConfig, dryRun: nextDryRun };
+    setRuleConfig(nextAntiSpam);
+    setBusyAction('dryrun');
+    try {
+      await onSaveRelayRule({ ...rule, anti_spam: nextAntiSpam });
+      onNotify?.({
+        type: 'success',
+        title: `สลับเป็น${nextDryRun ? 'โหมดจำลอง (Dry-Run)' : 'โหมดจริง (Live)'} แล้ว`,
+        message: rule.name,
+      });
+    } catch (err) {
+      setRuleConfig(ruleConfig);
+      onNotify?.({
+        type: 'error',
+        title: 'บันทึกโหมดของ Rule ล้มเหลว',
+        rawError: err?.message || JSON.stringify(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveRuleSettings = async (e) => {
+    e.preventDefault();
+    if (busyAction) return;
+    const normalizedConfig = normalizeDelayConfig(ruleConfig);
+    setRuleConfig(normalizedConfig);
+    setBusyAction('save-settings');
+    try {
+      await onSaveRelayRule({ ...rule, anti_spam: normalizedConfig });
+      onNotify?.({
+        type: 'success',
+        title: 'บันทึกการตั้งค่า Rule สำเร็จ',
+        message: `${rule.name} — ${
+          normalizedConfig.enabled !== false
+            ? `Anti-Spam: เปิด (${normalizedConfig.minDelaySec}–${normalizedConfig.maxDelaySec}วิ)`
+            : 'ปิดรอคิว (ต่อเนื่อง)'
+        }`,
+      });
+    } catch (err) {
+      onNotify?.({
+        type: 'error',
+        title: 'บันทึกการตั้งค่า Rule ล้มเหลว',
+        rawError: err?.message || JSON.stringify(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <div className="overflow-hidden rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/40 transition">
+      {/* Main Row */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Repeat className="h-4 w-4 text-[#1877f2]" />
+            <span className="text-sm font-semibold text-[#050505]">{rule.name}</span>
+            <span className="rounded-full bg-[#e7f3ff] px-2.5 py-0.5 text-[11px] font-semibold text-[#1877f2]">
+              {rule.schedule_type === 'daily'
+                ? `${t('relay.scheduleDaily')} ${rule.run_at} (${rule.repeat_count}×)`
+                : rule.schedule_type === 'once'
+                  ? `${t('relay.scheduleOnce')} ${rule.run_at}`
+                  : t('relay.scheduleNow')}
+            </span>
+
+            {/* Summary Badges */}
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                isDryRun
+                  ? 'bg-[#f5b914]/15 text-[#9a6b00]'
+                  : 'bg-[#31a24c]/15 text-[#1b6e2d]'
+              }`}
+            >
+              {isDryRun ? (
+                <>
+                  <FlaskConical className="h-3 w-3" />
+                  {t('relay.badgeDryRun')}
+                </>
+              ) : (
+                <>
+                  <Radio className="h-3 w-3" />
+                  {t('relay.badgeLive')}
+                </>
+              )}
+            </span>
+
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                isAntiSpamOn
+                  ? 'bg-[#1877f2]/10 text-[#1877f2]'
+                  : 'bg-[#e41e3f]/10 text-[#e41e3f]'
+              }`}
+            >
+              {isAntiSpamOn ? (
+                <>
+                  <ShieldCheck className="h-3 w-3" />
+                  {t('relay.badgeAntiSpamOn', {
+                    min: ruleConfig.minDelaySec,
+                    max: ruleConfig.maxDelaySec,
+                  })}
+                </>
+              ) : (
+                <>
+                  <Zap className="h-3 w-3" />
+                  {t('relay.badgeAntiSpamOff')}
+                </>
+              )}
+            </span>
+          </div>
+
+          <p className="text-xs text-[#65676b]">
+            {t('relay.ruleTemplate')} <strong>{tpl?.title || t('relay.missingTpl')}</strong> ↔{' '}
+            {t('relay.ruleCategory')} <strong>{cat?.name || t('relay.missingCat')}</strong>
+          </p>
+        </div>
+
+        {/* Action Buttons */}
+        <div className="flex flex-wrap items-center gap-2">
+          <ActionButton
+            type="button"
+            loading={busyAction === 'dryrun'}
+            progressText={t('relay.switching')}
+            onClick={handleToggleDryRun}
+            className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${
+              isDryRun
+                ? 'border-[#f5b914]/60 bg-[#f5b914]/15 text-[#7a5400] hover:bg-[#f5b914]/25'
+                : 'border-[#31a24c]/50 bg-[#31a24c]/15 text-[#1b6e2d] hover:bg-[#31a24c]/25'
+            }`}
+          >
+            {isDryRun ? t('relay.switchToLive') : t('relay.switchToDryRun')}
+          </ActionButton>
+
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+              expanded
+                ? 'border-[#1877f2] bg-[#e7f3ff] text-[#1877f2]'
+                : 'border-[#dadde1] bg-white text-[#050505] hover:bg-[#f0f2f5]'
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5" />
+            <span>{t('relay.settingsBtn')}</span>
+          </button>
+
+          <ActionButton
+            type="button"
+            loading={busyAction === 'run'}
+            progressText={t('relay.sending')}
+            onClick={async () => {
+              setBusyAction('run');
+              try {
+                await onRunRuleNow({ ...rule, anti_spam: ruleConfig });
+              } finally {
+                setBusyAction(null);
+              }
+            }}
+            className="rounded-full bg-[#1877f2] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#166fe5]"
+          >
+            <Play className="mr-1 inline h-3.5 w-3.5" />
+            {t('relay.runNowBtn')}
+          </ActionButton>
+
+          <ActionButton
+            type="button"
+            loading={busyAction === 'toggle'}
+            progressText="..."
+            onClick={async () => {
+              setBusyAction('toggle');
+              try {
+                await onSaveRelayRule({ ...rule, enabled: !rule.enabled });
+              } catch (err) {
+                onNotify?.({
+                  type: 'error',
+                  title: t('campaigns.status.failed'),
+                  rawError: err?.message,
+                });
+              } finally {
+                setBusyAction(null);
+              }
+            }}
+            className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+              rule.enabled
+                ? 'bg-[#31a24c]/15 text-[#31a24c]'
+                : 'bg-[#f0f2f5] text-[#65676b]'
+            }`}
+          >
+            <Power className="mr-1 inline h-3.5 w-3.5" />
+            {rule.enabled ? t('relay.enabled') : t('relay.disabled')}
+          </ActionButton>
+
+          <ActionButton
+            type="button"
+            loading={busyAction === 'del'}
+            onClick={async () => {
+              setBusyAction('del');
+              try {
+                await onDeleteRelayRule(rule.id);
+              } catch (err) {
+                onNotify?.({
+                  type: 'error',
+                  title: 'ลบ Relay Rule ล้มเหลว',
+                  rawError: err?.message,
+                });
+              } finally {
+                setBusyAction(null);
+              }
+            }}
+            className="rounded-full p-1.5 text-[#65676b] hover:bg-[#e41e3f]/10 hover:text-[#e41e3f]"
+          >
+            <Trash2 className="h-4 w-4" />
+          </ActionButton>
+        </div>
+      </div>
+
+      {/* Accordion: Per-Rule Anti-Spam & Queue Settings */}
+      {expanded && (
+        <form
+          onSubmit={handleSaveRuleSettings}
+          className="space-y-4 border-t border-[#dadde1] bg-[#f0f2f5]/70 p-4"
+        >
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+            {/* 1. Enable/Disable Anti-Spam Guard */}
+            <div className="rounded-2xl border border-[#dadde1] bg-white p-3.5">
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={isAntiSpamOn}
+                  onChange={(e) =>
+                    setRuleConfig((prev) => ({ ...prev, enabled: e.target.checked }))
+                  }
+                  className="mt-0.5 h-4 w-4 accent-[#1877f2]"
+                />
+                <div>
+                  <span className="text-xs font-bold text-[#050505]">
+                    {t('relay.accEnableAntiSpam')}
+                  </span>
+                  <p className="mt-0.5 text-[11px] text-[#65676b]">
+                    {isAntiSpamOn ? t('relay.accAntiSpamOnDesc') : t('relay.accAntiSpamOffDesc')}
+                  </p>
+                </div>
+              </label>
+            </div>
+
+            {/* 2. Delay Min / Max (Min >= 5, Max = Min * 2) */}
+            <div
+              className={`rounded-2xl border border-[#dadde1] bg-white p-3.5 ${
+                !isAntiSpamOn ? 'opacity-50' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-xs font-bold text-[#050505]">
+                  {t('relay.accDelayTitle')}
+                </span>
+                <span className="text-[10px] font-semibold text-[#1877f2]">
+                  {t('relay.accDelayRule')}
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] text-[#65676b]">{t('relay.accMinLabel')}</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={600}
+                    disabled={!isAntiSpamOn}
+                    value={ruleConfig.minDelaySec}
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      const nextMin = Number.isFinite(raw) ? raw : 5;
+                      const clampedForMax = Math.max(5, Math.round(nextMin) || 5);
+                      setRuleConfig((prev) => ({
+                        ...prev,
+                        minDelaySec: nextMin,
+                        maxDelaySec: clampedForMax * 2,
+                      }));
+                    }}
+                    onBlur={() => setRuleConfig((prev) => normalizeDelayConfig(prev))}
+                    className="mt-0.5 w-full rounded-xl border border-[#dadde1] px-2.5 py-1 text-xs outline-none focus:border-[#1877f2]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#65676b]">{t('relay.accMaxLabel')}</label>
+                  <input
+                    type="number"
+                    readOnly
+                    disabled={!isAntiSpamOn}
+                    value={Math.max(5, Math.round(Number(ruleConfig.minDelaySec) || 5)) * 2}
+                    className="mt-0.5 w-full cursor-not-allowed rounded-xl border border-[#dadde1] bg-[#f0f2f5] px-2.5 py-1 text-xs font-semibold text-[#050505] outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Batch Cooldown */}
+            <div
+              className={`rounded-2xl border border-[#dadde1] bg-white p-3.5 ${
+                !isAntiSpamOn ? 'opacity-50' : ''
+              }`}
+            >
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-[#050505]">
+                <input
+                  type="checkbox"
+                  disabled={!isAntiSpamOn}
+                  checked={ruleConfig.batchCooldownEnabled !== false}
+                  onChange={(e) =>
+                    setRuleConfig((prev) => ({
+                      ...prev,
+                      batchCooldownEnabled: e.target.checked,
+                    }))
+                  }
+                  className="h-3.5 w-3.5 accent-[#1877f2]"
+                />
+                <span>{t('relay.accBatchTitle')}</span>
+              </label>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] text-[#65676b]">{t('relay.accGroupsPerBatch')}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    disabled={!isAntiSpamOn || ruleConfig.batchCooldownEnabled === false}
+                    value={ruleConfig.batchSize}
+                    onChange={(e) =>
+                      setRuleConfig((prev) => ({
+                        ...prev,
+                        batchSize: Number(e.target.value),
+                      }))
+                    }
+                    className="mt-0.5 w-full rounded-xl border border-[#dadde1] px-2.5 py-1 text-xs outline-none focus:border-[#1877f2]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-[#65676b]">{t('relay.accRestMin')}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={120}
+                    disabled={!isAntiSpamOn || ruleConfig.batchCooldownEnabled === false}
+                    value={ruleConfig.cooldownMin}
+                    onChange={(e) =>
+                      setRuleConfig((prev) => ({
+                        ...prev,
+                        cooldownMin: Number(e.target.value),
+                      }))
+                    }
+                    className="mt-0.5 w-full rounded-xl border border-[#dadde1] px-2.5 py-1 text-xs outline-none focus:border-[#1877f2]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 4. Auto-stop on Error */}
+            <div className="rounded-2xl border border-[#dadde1] bg-white p-3.5">
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-[#050505]">
+                <input
+                  type="checkbox"
+                  checked={ruleConfig.autoStopOnError !== false}
+                  onChange={(e) =>
+                    setRuleConfig((prev) => ({
+                      ...prev,
+                      autoStopOnError: e.target.checked,
+                    }))
+                  }
+                  className="h-3.5 w-3.5 accent-[#1877f2]"
+                />
+                <span>{t('relay.accAutoStopTitle')}</span>
+              </label>
+              <div className="mt-2">
+                <label className="text-[10px] text-[#65676b]">
+                  {t('relay.accMaxFailLabel')}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  disabled={ruleConfig.autoStopOnError === false}
+                  value={ruleConfig.killSwitchMaxFailures}
+                  onChange={(e) =>
+                    setRuleConfig((prev) => ({
+                      ...prev,
+                      killSwitchMaxFailures: Number(e.target.value),
+                    }))
+                  }
+                  className="mt-0.5 w-full rounded-xl border border-[#dadde1] px-2.5 py-1 text-xs outline-none focus:border-[#1877f2]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-[#65676b]">
+              {t('relay.accScopeNote', { name: rule.name })}
+            </span>
+            <ActionButton
+              type="submit"
+              loading={busyAction === 'save-settings'}
+              progressText={t('relay.accSavingBtn')}
+              className="rounded-full bg-[#1877f2] px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#166fe5]"
+            >
+              <Save className="mr-1 inline h-3.5 w-3.5" />
+              {t('relay.accSaveBtn')}
+            </ActionButton>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
 
 export default function RelayTab({
   templates,
@@ -23,8 +488,8 @@ export default function RelayTab({
   onRunRuleNow,
   onNotify,
 }) {
+  const { t } = useI18n();
   const [savingRule, setSavingRule] = useState(false);
-  const [busyRuleId, setBusyRuleId] = useState(null);
   const [draft, setDraft] = useLocalDraft('ap_fbo_relay_draft', {
     name: 'Relay Rule ใหม่',
     templateId: templates[0]?.id || '',
@@ -33,9 +498,11 @@ export default function RelayTab({
     runAt: '09:30',
     repeatCount: 1,
     antiSpam: { ...DEFAULT_ANTI_SPAM },
+    dryRun: true,
   });
 
   const { name, templateId, categoryId, scheduleType, runAt, repeatCount, antiSpam } = draft;
+  const dryRun = draft.dryRun !== undefined ? Boolean(draft.dryRun) : true;
   const setField = (key, val) => setDraft((prev) => ({ ...prev, [key]: val }));
 
   const effectiveTemplateId = templateId || templates[0]?.id || '';
@@ -57,7 +524,7 @@ export default function RelayTab({
         schedule_type: scheduleType,
         run_at: runAt,
         repeat_count: Number(repeatCount),
-        anti_spam: { ...antiSpam, repeatPerDay: Number(repeatCount) },
+        anti_spam: { ...antiSpam, repeatPerDay: Number(repeatCount), dryRun },
         enabled: true,
       });
       onNotify?.({
@@ -83,12 +550,10 @@ export default function RelayTab({
         <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#1877f2]" />
         <div className="space-y-1">
           <p className="font-semibold text-[#1877f2]">
-            ข้อควรทราบสำหรับการตั้งเวลาอัตโนมัติ (Scheduled &amp; Recurring Jobs)
+            {t('relay.reminderTitle')}
           </p>
           <p className="text-[#050505]/80">
-            Scheduled and recurring jobs require the computer and Chrome browser to remain open and
-            logged into Facebook. (งานตั้งเวลาและงานวนซ้ำรายวันจำเป็นต้องเปิดคอมพิวเตอร์และเบราว์เซอร์ Chrome
-            ที่ล็อกอิน Facebook ค้างไว้)
+            {t('relay.reminderDesc')}
           </p>
         </div>
       </div>
@@ -98,15 +563,15 @@ export default function RelayTab({
         <div className="space-y-4 rounded-[24px] border border-[#dadde1] bg-[#f0f2f5]/45 p-5 lg:col-span-6">
           <div>
             <h2 className="text-lg font-bold text-[#050505]">
-              ผูกเงื่อนไข &amp; ตารางเวลา (Relay Rules)
+              {t('relay.title')}
             </h2>
             <p className="text-xs text-[#65676b]">
-              จับคู่ Template ↔ หมวดหมู่กลุ่ม และกำหนดตารางการปล่อยโพสต์
+              {t('relay.subtitle')}
             </p>
           </div>
 
           <div>
-            <label className="text-xs font-semibold text-[#050505]">ชื่อกฎ (Rule Name)</label>
+            <label className="text-xs font-semibold text-[#050505]">{t('relay.ruleNameLabel')}</label>
             <input
               type="text"
               required
@@ -118,15 +583,15 @@ export default function RelayTab({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="text-xs font-semibold text-[#050505]">เทมเพลต (Template)</label>
+              <label className="text-xs font-semibold text-[#050505]">{t('relay.templateLabel')}</label>
               <select
                 value={effectiveTemplateId}
                 onChange={(e) => setField('templateId', e.target.value)}
                 className="mt-1.5 w-full rounded-xl border border-[#dadde1] bg-white px-3 py-2 text-sm outline-none focus:border-[#1877f2]"
               >
-                {templates.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title}
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.title}
                   </option>
                 ))}
               </select>
@@ -134,7 +599,7 @@ export default function RelayTab({
 
             <div>
               <label className="text-xs font-semibold text-[#050505]">
-                หมวดหมู่กลุ่ม (Group Category)
+                {t('relay.categoryLabel')}
               </label>
               <select
                 value={effectiveCategoryId}
@@ -154,14 +619,14 @@ export default function RelayTab({
           <div className="space-y-3 rounded-2xl border border-[#dadde1] bg-white p-4">
             <label className="flex items-center gap-1.5 text-xs font-semibold text-[#050505]">
               <CalendarClock className="h-4 w-4 text-[#1877f2]" />
-              รูปแบบตารางเวลา (Schedule Type)
+              {t('relay.scheduleTypeLabel')}
             </label>
 
             <div className="grid grid-cols-3 gap-2">
               {[
-                { id: 'now', label: 'ทำทันที (Now)' },
-                { id: 'once', label: 'ครั้งเดียว (Once)' },
-                { id: 'daily', label: 'ทุกวัน (Daily)' },
+                { id: 'now', label: t('relay.scheduleNow') },
+                { id: 'once', label: t('relay.scheduleOnce') },
+                { id: 'daily', label: t('relay.scheduleDaily') },
               ].map((opt) => (
                 <button
                   key={opt.id}
@@ -182,7 +647,7 @@ export default function RelayTab({
               <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
                 <div>
                   <label className="text-[11px] text-[#65676b]">
-                    {scheduleType === 'once' ? 'วันและเวลาที่เริ่ม' : 'เวลาประจำวัน'}
+                    {scheduleType === 'once' ? t('relay.runAtOnce') : t('relay.runAtDaily')}
                   </label>
                   <input
                     type={scheduleType === 'once' ? 'datetime-local' : 'time'}
@@ -195,7 +660,7 @@ export default function RelayTab({
                 {scheduleType === 'daily' && (
                   <div>
                     <label className="text-[11px] text-[#65676b]">
-                      จำนวนรอบต่อวัน (Repeat Count)
+                      {t('relay.repeatPerDay')}
                     </label>
                     <input
                       type="number"
@@ -218,16 +683,43 @@ export default function RelayTab({
             )}
           </div>
 
+          {/* Dry-Run Mode Switch */}
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${
+              dryRun
+                ? 'border-[#f5b914]/40 bg-[#f5b914]/10 text-[#7a5400]'
+                : 'border-[#31a24c]/40 bg-[#31a24c]/10 text-[#1b6e2d]'
+            }`}
+          >
+            <div>
+              <p className="font-semibold">
+                {t('campaigns.dryRunTitle')}
+              </p>
+              <p className="text-[11px] opacity-85">
+                {dryRun ? t('campaigns.dryRunOnDesc') : t('campaigns.dryRunOffDesc')}
+              </p>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 font-semibold">
+              <input
+                type="checkbox"
+                checked={dryRun}
+                onChange={(e) => setField('dryRun', e.target.checked)}
+                className="h-4 w-4 accent-[#1877f2]"
+              />
+              <span>{dryRun ? t('campaigns.dryRunOnLabel') : t('campaigns.dryRunOffLabel')}</span>
+            </label>
+          </div>
+
           <div className="flex justify-end">
             <ActionButton
               type="submit"
               loading={savingRule}
-              progressText="กำลังบันทึก DB..."
+              progressText={t('relay.savingRuleBtn')}
               disabled={isBlockedByRed}
               className="rounded-full bg-[#1877f2] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#166fe5]"
             >
               <Save className="mr-1 inline h-4 w-4" />
-              บันทึก Relay Rule
+              {t('relay.saveRuleBtn')}
             </ActionButton>
           </div>
         </div>
@@ -244,105 +736,25 @@ export default function RelayTab({
       {/* Saved Relay Rules */}
       <div className="space-y-3 rounded-[24px] border border-[#dadde1] bg-white p-5">
         <h3 className="text-base font-bold text-[#050505]">
-          รายการ Relay Rules ที่บันทึกไว้ ({relayRules.length})
+          {t('relay.savedRulesTitle', { count: relayRules.length })}
         </h3>
 
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           {relayRules.map((rule) => {
             const tpl = templates.find((t) => t.id === rule.template_id);
             const cat = categories.find((c) => c.id === rule.group_category_id);
 
             return (
-              <div
+              <RelayRuleCard
                 key={rule.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/40 p-4"
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <Repeat className="h-4 w-4 text-[#1877f2]" />
-                    <span className="text-sm font-semibold text-[#050505]">{rule.name}</span>
-                    <span className="rounded-full bg-[#e7f3ff] px-2.5 py-0.5 text-[11px] font-semibold text-[#1877f2]">
-                      {rule.schedule_type === 'daily'
-                        ? `ทุกวัน ${rule.run_at} (${rule.repeat_count} รอบ)`
-                        : rule.schedule_type === 'once'
-                          ? `ครั้งเดียว ${rule.run_at}`
-                          : 'ทำทันที'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#65676b]">
-                    เทมเพลต: <strong>{tpl?.title || 'ไม่พบเทมเพลต'}</strong> ↔ กลุ่ม:{' '}
-                    <strong>{cat?.name || 'ไม่พบหมวดหมู่'}</strong>
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <ActionButton
-                    type="button"
-                    loading={busyRuleId === `run-${rule.id}`}
-                    progressText="กำลังส่งคิว..."
-                    onClick={async () => {
-                      setBusyRuleId(`run-${rule.id}`);
-                      try {
-                        await onRunRuleNow(rule);
-                      } finally {
-                        setBusyRuleId(null);
-                      }
-                    }}
-                    className="rounded-full bg-[#1877f2] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#166fe5]"
-                  >
-                    <Play className="mr-1 inline h-3.5 w-3.5" />
-                    รันตอนนี้
-                  </ActionButton>
-                  <ActionButton
-                    type="button"
-                    loading={busyRuleId === `toggle-${rule.id}`}
-                    progressText="..."
-                    onClick={async () => {
-                      setBusyRuleId(`toggle-${rule.id}`);
-                      try {
-                        await onSaveRelayRule({ ...rule, enabled: !rule.enabled });
-                      } catch (err) {
-                        onNotify?.({
-                          type: 'error',
-                          title: 'อัปเดตสถานะล้มเหลว',
-                          rawError: err?.message,
-                        });
-                      } finally {
-                        setBusyRuleId(null);
-                      }
-                    }}
-                    className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
-                      rule.enabled
-                        ? 'bg-[#31a24c]/15 text-[#31a24c]'
-                        : 'bg-[#f0f2f5] text-[#65676b]'
-                    }`}
-                  >
-                    <Power className="mr-1 inline h-3.5 w-3.5" />
-                    {rule.enabled ? 'เปิดใช้' : 'ปิด'}
-                  </ActionButton>
-                  <ActionButton
-                    type="button"
-                    loading={busyRuleId === `del-${rule.id}`}
-                    onClick={async () => {
-                      setBusyRuleId(`del-${rule.id}`);
-                      try {
-                        await onDeleteRelayRule(rule.id);
-                      } catch (err) {
-                        onNotify?.({
-                          type: 'error',
-                          title: 'ลบ Relay Rule ล้มเหลว',
-                          rawError: err?.message,
-                        });
-                      } finally {
-                        setBusyRuleId(null);
-                      }
-                    }}
-                    className="rounded-full p-1.5 text-[#65676b] hover:bg-[#e41e3f]/10 hover:text-[#e41e3f]"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </ActionButton>
-                </div>
-              </div>
+                rule={rule}
+                tpl={tpl}
+                cat={cat}
+                onSaveRelayRule={onSaveRelayRule}
+                onDeleteRelayRule={onDeleteRelayRule}
+                onRunRuleNow={onRunRuleNow}
+                onNotify={onNotify}
+              />
             );
           })}
         </div>

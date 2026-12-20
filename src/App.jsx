@@ -5,6 +5,9 @@ import HeroBanner from './components/HeroBanner';
 import ExtensionModal from './components/ExtensionModal';
 import PostPreviewModal from './components/PostPreviewModal';
 import ToastContainer from './components/ToastContainer';
+import UploadDrawer from './components/UploadDrawer';
+import { UploadManagerProvider } from './contexts/UploadManagerContext';
+import { useI18n } from './contexts/I18nContext';
 import TemplatesTab from './components/tabs/TemplatesTab';
 import GroupsTab from './components/tabs/GroupsTab';
 import CampaignsTab from './components/tabs/CampaignsTab';
@@ -27,6 +30,7 @@ function getInitialTabFromUrl() {
 }
 
 export default function App() {
+  const { locale } = useI18n();
   const [activeTab, setActiveTabState] = useState(getInitialTabFromUrl);
   const [extensionModalOpen, setExtensionModalOpen] = useState(false);
   const [testingDb, setTestingDb] = useState(false);
@@ -103,6 +107,8 @@ export default function App() {
     updateJobItemStatus,
     logRetryAttempt,
     updateRetryAttempt,
+    deleteJobRuns,
+    clearAllJobRuns,
   } = useAppData();
 
   const handleTestDb = useCallback(async () => {
@@ -148,13 +154,16 @@ export default function App() {
   const {
     connected: extensionConnected,
     extensionVersion,
+    detectedExtensionId,
+    customExtensionId,
+    setCustomExtensionId,
     pingExtension,
     dispatchQueueToExtension,
     sendControlCommand,
   } = useExtensionBridge(handleExtensionJobEvent);
 
   const handleStartCampaign = useCallback(
-    async ({ relayRuleId = null, campaignTitle, items, antiSpam }) => {
+    async ({ relayRuleId = null, templateId = null, campaignTitle, items, antiSpam, dryRun = true }) => {
       try {
         const runRecord = await createJobRun({
           relayRuleId,
@@ -163,10 +172,18 @@ export default function App() {
           initialStatus: extensionConnected ? 'running' : 'failed',
         });
 
+        const scopeKey = relayRuleId
+          ? `rule:${relayRuleId}`
+          : templateId
+            ? `tpl:${templateId}`
+            : `run:${runRecord.id}`;
+
         const itemsWithReq = [];
 
         // Log every request_id to job_item_retries BEFORE dispatching to Extension bridge
-        for (const item of runRecord.items) {
+        for (let idx = 0; idx < runRecord.items.length; idx++) {
+          const item = runRecord.items[idx];
+          const sourceMedia = items[idx]?.media || [];
           const requestId = crypto.randomUUID();
           const attemptNo =
             retryLogs.filter((l) => l.job_item_id === item.id).length + 1;
@@ -177,6 +194,7 @@ export default function App() {
             group_url: item.group_url,
             group_label: item.group_label,
             rendered_text: item.rendered_text,
+            media_count: sourceMedia.length,
           };
 
           await logRetryAttempt({
@@ -200,15 +218,20 @@ export default function App() {
               responseNote: 'extension_not_connected',
             });
           } else {
-            itemsWithReq.push({ ...item, requestId });
+            itemsWithReq.push({ ...item, media: sourceMedia, requestId });
           }
         }
 
         if (extensionConnected && itemsWithReq.length > 0) {
           dispatchQueueToExtension({
             runId: runRecord.id,
+            scopeKey,
+            relayRuleId,
+            templateId,
+            locale,
             items: itemsWithReq,
             antiSpam,
+            dryRun,
           });
           notify({
             type: 'success',
@@ -246,7 +269,7 @@ export default function App() {
   );
 
   const handleRetryItem = useCallback(
-    async (run, item, antiSpam) => {
+    async (run, item, antiSpam, dryRun = true) => {
       try {
         const requestId = crypto.randomUUID();
         const attemptNo =
@@ -287,9 +310,13 @@ export default function App() {
         await updateJobItemStatus(run.id, item.id, 'pending', '');
         dispatchQueueToExtension({
           runId: run.id,
+          scopeKey: run.relay_rule_id ? `rule:${run.relay_rule_id}` : `run:${run.id}`,
+          isRetry: true,
           requestId,
+          locale,
           items: [{ ...item, requestId }],
           antiSpam,
+          dryRun,
         });
         notify({
           type: 'success',
@@ -340,6 +367,19 @@ export default function App() {
     [updateJobRunStatus, extensionConnected, sendControlCommand]
   );
 
+  const handleCloseRunTabs = useCallback(
+    (runId) => {
+      if (extensionConnected) {
+        sendControlCommand('close_tabs', runId);
+        notify({
+          type: 'success',
+          title: 'ส่งคำสั่งปิดแท็บกลุ่มของรอบนี้แล้ว',
+        });
+      }
+    },
+    [extensionConnected, sendControlCommand, notify]
+  );
+
   const handleRunRuleNow = useCallback(
     (rule) => {
       const tpl = templates.find((t) => t.id === rule.template_id);
@@ -351,6 +391,7 @@ export default function App() {
 
       handleStartCampaign({
         relayRuleId: rule.id,
+        templateId: tpl.id,
         campaignTitle: `${tpl.title} → ${cat?.name || 'กลุ่มเป้าหมาย'}`,
         items: targetGroups.map((grp) => ({
           group_url: grp.url,
@@ -359,6 +400,7 @@ export default function App() {
           media: tpl.media || [],
         })),
         antiSpam: rule.anti_spam,
+        dryRun: rule.anti_spam?.dryRun !== undefined ? Boolean(rule.anti_spam.dryRun) : true,
       });
     },
     [templates, categories, groups, handleStartCampaign]
@@ -392,7 +434,8 @@ export default function App() {
   }, [jobRuns]);
 
   return (
-    <div className="min-h-screen bg-[#f0f2f5] pb-12">
+    <UploadManagerProvider onSaveTemplateRecord={saveTemplate} onNotify={notify}>
+      <div className="min-h-screen bg-[#f0f2f5] pb-12">
       <HeaderBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -510,6 +553,10 @@ export default function App() {
               onPauseRun={handlePauseRun}
               onResumeRun={handleResumeRun}
               onStopRun={handleStopRun}
+              onDeleteRuns={deleteJobRuns}
+              onClearAllRuns={clearAllJobRuns}
+              onCloseRunTabs={handleCloseRunTabs}
+              onNotify={notify}
             />
           )}
 
@@ -534,6 +581,9 @@ export default function App() {
         onClose={() => setExtensionModalOpen(false)}
         connected={extensionConnected}
         extensionVersion={extensionVersion}
+        detectedExtensionId={detectedExtensionId}
+        customExtensionId={customExtensionId}
+        onChangeCustomExtensionId={setCustomExtensionId}
         onPing={pingExtension}
       />
 
@@ -543,6 +593,9 @@ export default function App() {
         template={previewState.template}
         sampleGroupName={previewState.groupName}
       />
+
+      <UploadDrawer />
     </div>
+    </UploadManagerProvider>
   );
 }

@@ -9,6 +9,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import ActionButton from '../ActionButton';
+import { useI18n } from '../../contexts/I18nContext';
 
 export default function GroupsTab({
   categories,
@@ -20,6 +21,7 @@ export default function GroupsTab({
   onDeleteGroup,
   onNotify,
 }) {
+  const { t } = useI18n();
   const [selectedCatId, setSelectedCatId] = useState(categories[0]?.id || null);
   const [newCatName, setNewCatName] = useState('');
   const [bulkText, setBulkText] = useState('');
@@ -121,8 +123,8 @@ export default function GroupsTab({
       {/* Left: Group Categories */}
       <aside className="space-y-4 lg:col-span-4">
         <div>
-          <h2 className="text-lg font-bold text-[#050505]">หมวดหมู่กลุ่ม (Categories)</h2>
-          <p className="text-xs text-[#65676b]">จัดกลุ่มเป้าหมายตามประเภทสินค้า</p>
+          <h2 className="text-lg font-bold text-[#050505]">{t('groups.title')}</h2>
+          <p className="text-xs text-[#65676b]">{t('groups.subtitle')}</p>
         </div>
 
         <form onSubmit={handleCreateCategory} className="flex gap-2">
@@ -130,7 +132,7 @@ export default function GroupsTab({
             type="text"
             value={newCatName}
             onChange={(e) => setNewCatName(e.target.value)}
-            placeholder="ชื่อหมวดหมู่ใหม่..."
+            placeholder={t('groups.newCatPlaceholder')}
             className="flex-1 rounded-full border border-[#dadde1] bg-white px-4 py-2 text-xs outline-none focus:border-[#1877f2]"
           />
           <ActionButton
@@ -140,7 +142,7 @@ export default function GroupsTab({
             className="rounded-full bg-[#1877f2] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166fe5]"
           >
             <FolderPlus className="mr-1 inline h-3.5 w-3.5" />
-            เพิ่ม
+            {t('groups.addCatBtn')}
           </ActionButton>
         </form>
 
@@ -165,7 +167,7 @@ export default function GroupsTab({
                 <div>
                   <h3 className="text-sm font-semibold text-[#050505]">{cat.name}</h3>
                   <p className="text-[11px] text-[#65676b]">
-                    เปิดใช้ {enabledCount} / {count} กลุ่ม
+                    {t('groups.groupCount', { enabled: enabledCount, total: count })}
                   </p>
                 </div>
                 {categories.length > 1 && (
@@ -191,10 +193,10 @@ export default function GroupsTab({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#dadde1] pb-4">
           <div>
             <h3 className="text-base font-bold text-[#050505]">
-              {activeCategory ? activeCategory.name : 'เลือกหมวดหมู่'}
+              {activeCategory ? activeCategory.name : t('groups.selectCat')}
             </h3>
             <p className="text-xs text-[#65676b]">
-              จัดการ URL กลุ่ม Facebook, แยกกลุ่มที่แอดมินต้องอนุมัติ, และเปิด/ปิดรายกลุ่ม
+              {t('groups.categoryDesc')}
             </p>
           </div>
 
@@ -206,7 +208,7 @@ export default function GroupsTab({
                 onChange={(e) => setFilterApprovalOnly(e.target.checked)}
                 className="h-3.5 w-3.5 accent-[#1877f2]"
               />
-              <span>เฉพาะกลุ่มรออนุมัติ</span>
+              <span>{t('groups.approvalOnly')}</span>
             </label>
 
             <button
@@ -215,7 +217,7 @@ export default function GroupsTab({
               className="inline-flex items-center gap-1.5 rounded-full border border-[#1877f2] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#1877f2] hover:bg-[#e7f3ff]"
             >
               <UploadCloud className="h-3.5 w-3.5" />
-              วาง URL หลายกลุ่ม (Bulk)
+              {t('groups.bulkBtn')}
             </button>
           </div>
         </div>
@@ -224,13 +226,13 @@ export default function GroupsTab({
         {showBulkModal && (
           <div className="space-y-2.5 rounded-2xl border border-[#1877f2]/40 bg-white p-4">
             <p className="text-xs font-semibold text-[#050505]">
-              วางลิงก์กลุ่ม Facebook (บรรทัดละ 1 ลิงก์ หรือใส่ <code className="font-mono">URL | ชื่อกลุ่ม</code>)
+              {t('groups.bulkPrompt')}
             </p>
             <textarea
               rows={4}
               value={bulkText}
               onChange={(e) => setBulkText(e.target.value)}
-              placeholder={`https://www.facebook.com/groups/example1 | กลุ่มซื้อขายมือถือ\nhttps://www.facebook.com/groups/example2`}
+              placeholder={`https://www.facebook.com/groups/example1 | Group Name\nhttps://www.facebook.com/groups/example2`}
               className="w-full rounded-xl border border-[#dadde1] p-3 font-mono text-xs outline-none focus:border-[#1877f2]"
             />
             <div className="flex justify-end gap-2">
@@ -239,16 +241,16 @@ export default function GroupsTab({
                 onClick={() => setShowBulkModal(false)}
                 className="rounded-full px-3.5 py-1.5 text-xs text-[#65676b] hover:bg-[#f0f2f5]"
               >
-                ยกเลิก
+                {t('groups.cancel')}
               </button>
               <ActionButton
                 type="button"
                 loading={busyKey === 'add-bulk'}
-                progressText="กำลังนำเข้า..."
+                progressText="..."
                 onClick={handleBulkImport}
                 className="rounded-full bg-[#1877f2] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#166fe5]"
               >
-                นำเข้ากลุ่มทั้งหมด
+                {t('groups.importAll')}
               </ActionButton>
             </div>
           </div>
@@ -264,14 +266,14 @@ export default function GroupsTab({
             required
             value={singleUrl}
             onChange={(e) => setSingleUrl(e.target.value)}
-            placeholder="https://www.facebook.com/groups/..."
+            placeholder={t('groups.urlPlaceholder')}
             className="rounded-xl border border-[#dadde1] bg-[#f0f2f5]/60 px-3 py-2 text-xs outline-none focus:border-[#1877f2] focus:bg-white sm:col-span-5"
           />
           <input
             type="text"
             value={singleLabel}
             onChange={(e) => setSingleLabel(e.target.value)}
-            placeholder="ชื่อเรียกกลุ่ม (ไม่บังคับ)"
+            placeholder={t('groups.labelPlaceholder')}
             className="rounded-xl border border-[#dadde1] bg-[#f0f2f5]/60 px-3 py-2 text-xs outline-none focus:border-[#1877f2] focus:bg-white sm:col-span-4"
           />
           <label className="flex items-center gap-1.5 text-xs text-[#65676b] sm:col-span-2">
@@ -281,7 +283,7 @@ export default function GroupsTab({
               onChange={(e) => setSingleApproval(e.target.checked)}
               className="h-3.5 w-3.5 accent-[#1877f2]"
             />
-            <span>รออนุมัติ</span>
+            <span>{t('groups.approvalLabel')}</span>
           </label>
           <ActionButton
             type="submit"
@@ -296,7 +298,7 @@ export default function GroupsTab({
         <div className="space-y-2.5">
           {categoryGroups.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[#dadde1] bg-white py-10 text-center text-xs text-[#65676b]">
-              ยังไม่มีกลุ่มในหมวดหมู่นี้
+              {t('groups.empty')}
             </div>
           ) : (
             categoryGroups.map((grp) => (
@@ -309,17 +311,17 @@ export default function GroupsTab({
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold text-[#050505]">
-                      {grp.label || 'กลุ่ม Facebook'}
+                      {grp.label || 'Facebook Group'}
                     </span>
                     {grp.requires_approval ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-[#f5b914]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#9a6b00]">
                         <ShieldAlert className="h-3 w-3" />
-                        แอดมินต้องอนุมัติ
+                        {t('groups.approvalBadge')}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-full bg-[#31a24c]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#31a24c]">
                         <CheckCircle2 className="h-3 w-3" />
-                        โพสต์ขึ้นทันที
+                        {t('groups.instantBadge')}
                       </span>
                     )}
                   </div>
@@ -333,7 +335,9 @@ export default function GroupsTab({
                     <ExternalLink className="h-3 w-3 shrink-0" />
                   </a>
                   {grp.notes && (
-                    <p className="text-[11px] text-[#65676b]">หมายเหตุ: {grp.notes}</p>
+                    <p className="text-[11px] text-[#65676b]">
+                      {t('groups.notesPrefix')} {grp.notes}
+                    </p>
                   )}
                 </div>
 
@@ -345,7 +349,7 @@ export default function GroupsTab({
                     }
                     className="rounded-full border border-[#dadde1] px-2.5 py-1 text-[11px] font-medium text-[#65676b] hover:bg-[#f0f2f5]"
                   >
-                    {grp.requires_approval ? 'เลิกธงรออนุมัติ' : 'ตั้งรออนุมัติ'}
+                    {grp.requires_approval ? t('groups.unflagApproval') : t('groups.flagApproval')}
                   </button>
 
                   <button
@@ -357,7 +361,7 @@ export default function GroupsTab({
                         : 'bg-[#f0f2f5] text-[#65676b]'
                     }`}
                   >
-                    {grp.enabled ? 'เปิดใช้' : 'ปิดไว้'}
+                    {grp.enabled ? t('groups.enabled') : t('groups.disabled')}
                   </button>
 
                   <button

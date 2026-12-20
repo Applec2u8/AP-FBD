@@ -9,30 +9,32 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { ACCOUNT_TIER_LIMITS, evaluateAntiSpamRisk } from '../utils/templateEngine';
+import { useI18n } from '../contexts/I18nContext';
 
 export default function AntiSpamGuard({
   config,
   onChange,
   contentForCheck,
 }) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const { level, warnings } = evaluateAntiSpamRisk(config, contentForCheck);
 
   const badgeConfig = {
     green: {
-      label: 'ปลอดภัย (Green)',
+      label: t('antispam.green'),
       bg: 'bg-[#31a24c]/10 border-[#31a24c]/30 text-[#31a24c]',
       dot: 'bg-[#31a24c]',
       icon: ShieldCheck,
     },
     yellow: {
-      label: 'เฝ้าระวัง (Yellow)',
+      label: t('antispam.yellow'),
       bg: 'bg-[#f5b914]/15 border-[#f5b914]/40 text-[#9a6b00]',
       dot: 'bg-[#f5b914]',
       icon: ShieldAlert,
     },
     red: {
-      label: 'เสี่ยงสูง (Red)',
+      label: t('antispam.red'),
       bg: 'bg-[#e41e3f]/10 border-[#e41e3f]/30 text-[#e41e3f]',
       dot: 'bg-[#e41e3f]',
       icon: ShieldX,
@@ -70,10 +72,10 @@ export default function AntiSpamGuard({
           />
           <div>
             <span className="text-sm font-semibold text-[#050505]">
-              เปิดใช้งานระบบป้องกันสแปม (Anti-Spam Guard)
+              {t('antispam.mainCheckbox')}
             </span>
             <p className="text-xs text-[#65676b]">
-              ประเมินความเสี่ยงอัตโนมัติก่อนปล่อยคิวโพสต์เข้าสู่กลุ่ม Facebook
+              {t('antispam.mainSub')}
             </p>
           </div>
         </label>
@@ -92,7 +94,7 @@ export default function AntiSpamGuard({
             onClick={() => setExpanded((v) => !v)}
             className="inline-flex items-center gap-1 rounded-full border border-[#dadde1] bg-[#f0f2f5] px-3 py-1 text-xs font-medium text-[#050505] transition hover:bg-[#e4e6eb]"
           >
-            <span>{expanded ? 'ซ่อนตั้งค่า' : 'ปรับแต่ง Guardrails'}</span>
+            <span>{expanded ? t('antispam.hideSettings') : t('antispam.showSettings')}</span>
             {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </button>
         </div>
@@ -126,24 +128,23 @@ export default function AntiSpamGuard({
             onChange={(e) => updateField('acknowledgeHighRisk', e.target.checked)}
             className="h-4 w-4 accent-[#e41e3f]"
           />
-          <span>ยืนยันยอมรับความเสี่ยง (ต้องติ๊กช่องนี้ก่อนจึงจะกดส่งคิวระดับ Red ได้)</span>
+          <span>{t('antispam.ackHighRisk')}</span>
         </label>
       )}
 
       {/* Expandable Guardrails */}
       {expanded && (
         <div className="mt-4 grid grid-cols-1 gap-4 border-t border-[#dadde1] pt-4 md:grid-cols-2">
-          {/* 1. Randomized Delay + Jitter */}
           <div className="rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/50 p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#050505]">
-                1. Randomized Delay + Jitter (วินาที)
+                {t('antispam.delayTitle')}
               </span>
-              <span className="text-[11px] text-[#31a24c]">แนะนำ 90–240 วิ</span>
+              <span className="text-[11px] text-[#31a24c]">{t('antispam.delayRec')}</span>
             </div>
             <div className="mt-2.5 grid grid-cols-2 gap-2">
               <div>
-                <label className="text-[11px] text-[#65676b]">ขั้นต่ำ (Min s)</label>
+                <label className="text-[11px] text-[#65676b]">{t('antispam.minS')}</label>
                 <input
                   type="number"
                   min={5}
@@ -154,7 +155,7 @@ export default function AntiSpamGuard({
                 />
               </div>
               <div>
-                <label className="text-[11px] text-[#65676b]">สูงสุด (Max s)</label>
+                <label className="text-[11px] text-[#65676b]">{t('antispam.maxS')}</label>
                 <input
                   type="number"
                   min={10}
@@ -167,17 +168,16 @@ export default function AntiSpamGuard({
             </div>
           </div>
 
-          {/* 2. Batch & Cooldown */}
           <div className="rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/50 p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#050505]">
-                2. Batch &amp; Cooldown (พักเบรกยาว)
+                {t('antispam.batchTitle')}
               </span>
-              <span className="text-[11px] text-[#31a24c]">แนะนำ 3–5 กลุ่ม / พัก 10–20 น.</span>
+              <span className="text-[11px] text-[#31a24c]">{t('antispam.batchRec')}</span>
             </div>
             <div className="mt-2.5 grid grid-cols-2 gap-2">
               <div>
-                <label className="text-[11px] text-[#65676b]">กลุ่มต่อรอบ (Batch)</label>
+                <label className="text-[11px] text-[#65676b]">{t('antispam.groupsBatch')}</label>
                 <input
                   type="number"
                   min={1}
@@ -188,7 +188,7 @@ export default function AntiSpamGuard({
                 />
               </div>
               <div>
-                <label className="text-[11px] text-[#65676b]">พักยาว (นาที)</label>
+                <label className="text-[11px] text-[#65676b]">{t('antispam.restMin')}</label>
                 <input
                   type="number"
                   min={1}
@@ -201,17 +201,16 @@ export default function AntiSpamGuard({
             </div>
           </div>
 
-          {/* 3. Account Tier & Daily Cap */}
           <div className="rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/50 p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#050505]">
-                3. Account Tier &amp; Daily Cap
+                {t('antispam.tierTitle')}
               </span>
-              <span className="text-[11px] text-[#65676b]">คุมโควต้าต่อวัน</span>
+              <span className="text-[11px] text-[#65676b]">{t('antispam.tierRec')}</span>
             </div>
             <div className="mt-2.5 grid grid-cols-2 gap-2">
               <div>
-                <label className="text-[11px] text-[#65676b]">ระดับบัญชี</label>
+                <label className="text-[11px] text-[#65676b]">{t('antispam.tierLabel')}</label>
                 <select
                   value={config.accountTier}
                   onChange={(e) => updateField('accountTier', e.target.value)}
@@ -225,7 +224,7 @@ export default function AntiSpamGuard({
                 </select>
               </div>
               <div>
-                <label className="text-[11px] text-[#65676b]">ลิมิตต่อวัน (โพสต์)</label>
+                <label className="text-[11px] text-[#65676b]">{t('antispam.dailyCapLabel')}</label>
                 <input
                   type="number"
                   min={1}
@@ -238,17 +237,16 @@ export default function AntiSpamGuard({
             </div>
           </div>
 
-          {/* 4 & 5 & 6. Repeat Loop & Kill-Switch */}
           <div className="rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/50 p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#050505]">
-                4. Repeat Limit &amp; Kill-Switch
+                {t('antispam.repeatTitle')}
               </span>
-              <span className="text-[11px] text-[#65676b]">หยุดอัตโนมัติเมื่อผิดพลาด</span>
+              <span className="text-[11px] text-[#65676b]">{t('antispam.repeatRec')}</span>
             </div>
             <div className="mt-2.5 grid grid-cols-2 gap-2">
               <div>
-                <label className="text-[11px] text-[#65676b]">ซ้ำในกลุ่มเดิม/วัน</label>
+                <label className="text-[11px] text-[#65676b]">{t('antispam.repeatDay')}</label>
                 <input
                   type="number"
                   min={1}
@@ -259,7 +257,7 @@ export default function AntiSpamGuard({
                 />
               </div>
               <div>
-                <label className="text-[11px] text-[#65676b]">หยุดเมื่อพังติดกัน (ครั้ง)</label>
+                <label className="text-[11px] text-[#65676b]">{t('antispam.maxFail')}</label>
                 <input
                   type="number"
                   min={1}
@@ -279,17 +277,13 @@ export default function AntiSpamGuard({
                 onChange={(e) => updateField('autoPauseOnSpamDialog', e.target.checked)}
                 className="h-3.5 w-3.5 accent-[#1877f2]"
               />
-              <span>หยุดคิวทันทีหาก Extension ตรวจพบหน้าต่างเตือนสแปม/หลุดล็อกอิน</span>
+              <span>{t('antispam.autoPauseSpam')}</span>
             </label>
           </div>
 
           <div className="flex items-center gap-2 rounded-2xl bg-[#e7f3ff] px-3.5 py-2.5 text-xs text-[#1877f2] md:col-span-2">
             <Info className="h-4 w-4 shrink-0" />
-            <span>
-              คำแนะนำ: ใส่ตัวแปร <code className="font-mono font-semibold">{'{random:คำ1|คำ2}'}</code>{' '}
-              และ <code className="font-mono font-semibold">{'{group_name}'}</code>{' '}
-              ในเทมเพลตเสมอ เพื่อให้ระบบสุ่มข้อความแตกต่างกันในแต่ละกลุ่ม
-            </span>
+            <span>{t('antispam.tip')}</span>
           </div>
         </div>
       )}

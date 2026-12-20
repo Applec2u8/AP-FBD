@@ -13,6 +13,7 @@ import {
   Loader2,
   Sparkles,
 } from 'lucide-react';
+import { useI18n } from '../contexts/I18nContext';
 
 const EXTENSION_PATH = 'd:\\Dev\\clone\\AP-FBD\\extension';
 const CHROME_EXTENSIONS_URL = 'chrome://extensions';
@@ -22,8 +23,12 @@ export default function ExtensionModal({
   onClose,
   connected,
   extensionVersion,
+  detectedExtensionId,
+  customExtensionId,
+  onChangeCustomExtensionId,
   onPing,
 }) {
+  const { t } = useI18n();
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedChromeUrl, setCopiedChromeUrl] = useState(false);
   const [isPolling, setIsPolling] = useState(false);
@@ -88,14 +93,14 @@ export default function ExtensionModal({
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold">AP-FBO Chrome Extension Bridge</h2>
+                <h2 className="text-lg font-bold">{t('extensionModal.title')}</h2>
                 <span className="inline-flex items-center gap-1 rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-semibold">
                   <Sparkles className="h-3 w-3" />
-                  ติดตั้งครั้งแรกครั้งเดียว (One-time setup)
+                  {t('extensionModal.oneTimeBadge')}
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-white/85">
-                Manifest V3 Runner — ติดตั้งครั้งเดียว ใช้งานร่วมกับหน้า Dashboard ได้ตลอด
+                {t('extensionModal.subtitle')}
               </p>
             </div>
           </div>
@@ -130,17 +135,17 @@ export default function ExtensionModal({
               <div>
                 <p className="text-sm font-semibold text-[#050505]">
                   {connected
-                    ? `Extension เชื่อมต่อแล้ว (v${extensionVersion || '1.0.0'})`
+                    ? t('extensionModal.connectedTitle', { version: extensionVersion || '1.0.3' })
                     : isPolling
-                      ? `กำลังรอตรวจจับ Extension ผ่าน postMessage... (${pollSecondsLeft}s)`
-                      : 'ยังไม่พบ AP-FBO Extension ในเบราว์เซอร์นี้'}
+                      ? t('extensionModal.pollingTitle', { sec: pollSecondsLeft })
+                      : t('extensionModal.disconnectedTitle')}
                 </p>
                 <p className="text-xs text-[#65676b]">
                   {connected
-                    ? 'พร้อมรับคำสั่งคิวโพสต์และตรวจสอบ Anti-Spam บนหน้า Facebook อัตโนมัติ'
+                    ? t('extensionModal.connectedDesc')
                     : isPolling
-                      ? 'หากติดตั้งแล้ว กรุณารีเฟรชหน้า Dashboard หรือรอระบบจับสัญญาณ PONG'
-                      : 'ติดตั้งครั้งแรกครั้งเดียวแบบ Load Unpacked ตาม 3 ขั้นตอนด้านล่าง'}
+                      ? t('extensionModal.pollingDesc')
+                      : t('extensionModal.disconnectedDesc')}
                 </p>
               </div>
             </div>
@@ -152,7 +157,7 @@ export default function ExtensionModal({
               className="inline-flex items-center gap-1.5 rounded-full border border-[#dadde1] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#050505] transition hover:bg-[#f0f2f5] disabled:opacity-60"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isPolling ? 'animate-spin text-[#1877f2]' : ''}`} />
-              {isPolling ? 'กำลังตรวจจับ...' : 'ตรวจสอบการเชื่อมต่อ'}
+              {isPolling ? t('extensionModal.checkingBtn') : t('extensionModal.checkBtn')}
             </button>
           </div>
 
@@ -160,15 +165,15 @@ export default function ExtensionModal({
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-[#050505]">
-                วิธีติดตั้ง Chrome Extension — ติดตั้งครั้งแรกครั้งเดียว (One-time setup)
+                {t('extensionModal.stepsTitle')}
               </h3>
               <a
-                href="/ap-fbo-extension.zip"
-                download="ap-fbo-extension.zip"
+                href="/ap-fbd-extension.zip"
+                download="ap-fbd-extension.zip"
                 className="inline-flex items-center gap-1.5 rounded-full bg-[#e7f3ff] px-3.5 py-1.5 text-xs font-semibold text-[#1877f2] transition hover:bg-[#1877f2] hover:text-white"
               >
                 <Download className="h-3.5 w-3.5" />
-                ดาวน์โหลด ZIP
+                {t('extensionModal.downloadZip')}
               </a>
             </div>
 
@@ -179,7 +184,7 @@ export default function ExtensionModal({
                     1
                   </span>
                   <div className="text-xs leading-relaxed">
-                    เปิดแท็บใหม่ใน Chrome แล้ววาง{' '}
+                    {t('extensionModal.step1')}{' '}
                     <code className="rounded bg-white px-1.5 py-0.5 font-mono font-semibold text-[#1877f2]">
                       {CHROME_EXTENSIONS_URL}
                     </code>
@@ -195,7 +200,7 @@ export default function ExtensionModal({
                   ) : (
                     <Copy className="h-3 w-3" />
                   )}
-                  {copiedChromeUrl ? 'คัดลอกแล้ว' : 'คัดลอก chrome://extensions'}
+                  {copiedChromeUrl ? t('extensionModal.copied') : t('extensionModal.copyUrl')}
                 </button>
               </li>
 
@@ -204,9 +209,7 @@ export default function ExtensionModal({
                   2
                 </span>
                 <div className="flex items-center gap-2 text-xs leading-relaxed">
-                  <span>
-                    เปิดสวิตช์ <strong>Developer mode (โหมดนักพัฒนาซอฟต์แวร์)</strong> ที่มุมขวาบน
-                  </span>
+                  <span>{t('extensionModal.step2')}</span>
                   <ToggleRight className="h-4 w-4 shrink-0 text-[#1877f2]" />
                 </div>
               </li>
@@ -218,13 +221,7 @@ export default function ExtensionModal({
                 <div className="w-full space-y-2 text-xs leading-relaxed">
                   <div className="flex items-center gap-1.5">
                     <FolderOpen className="h-4 w-4 text-[#1877f2]" />
-                    <span>
-                      กด <strong>Load unpacked</strong> แล้วเลือกโฟลเดอร์{' '}
-                      <code className="rounded bg-white px-1.5 py-0.5 font-mono font-semibold">
-                        /extension
-                      </code>{' '}
-                      (หรือแตกไฟล์จาก ZIP ที่ดาวน์โหลด)
-                    </span>
+                    <span>{t('extensionModal.step3')}</span>
                   </div>
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-[#dadde1] bg-white px-3 py-2">
                     <code className="truncate font-mono text-[11px] text-[#050505]">
@@ -236,7 +233,7 @@ export default function ExtensionModal({
                       className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e7f3ff] px-2.5 py-1 text-[11px] font-semibold text-[#1877f2] transition hover:bg-[#1877f2] hover:text-white"
                     >
                       {copiedPath ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                      {copiedPath ? 'คัดลอกแล้ว' : 'คัดลอก Path'}
+                      {copiedPath ? t('extensionModal.copied') : t('extensionModal.copyPath')}
                     </button>
                   </div>
                 </div>
@@ -244,16 +241,46 @@ export default function ExtensionModal({
             </ol>
           </div>
 
+          {/* Optional Extension ID input (externally_connectable fallback) */}
+          <div className="rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/60 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-[#050505]">
+                {t('extensionModal.customIdLabel')}
+              </label>
+              {detectedExtensionId && (
+                <span className="font-mono text-[11px] text-[#31a24c]">
+                  {t('extensionModal.detectedId', { id: detectedExtensionId })}
+                </span>
+              )}
+            </div>
+            <div className="mt-2 flex gap-2">
+              <input
+                type="text"
+                value={customExtensionId || ''}
+                onChange={(e) => onChangeCustomExtensionId?.(e.target.value)}
+                placeholder={t('extensionModal.customIdPlaceholder')}
+                className="flex-1 rounded-xl border border-[#dadde1] bg-white px-3 py-1.5 font-mono text-xs outline-none focus:border-[#1877f2]"
+              />
+              <button
+                type="button"
+                onClick={handleStartPolling}
+                className="rounded-xl bg-[#1877f2] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#166fe5]"
+              >
+                {t('extensionModal.testBtn')}
+              </button>
+            </div>
+          </div>
+
           <div className="flex items-center justify-between pt-1">
             <span className="text-[11px] text-[#65676b]">
-              หลังติดตั้งเสร็จ กด &ldquo;ตรวจสอบการเชื่อมต่อ&rdquo; ระบบจะเปลี่ยนสถานะให้อัตโนมัติ
+              {t('extensionModal.footerHint')}
             </span>
             <button
               type="button"
               onClick={onClose}
               className="rounded-full bg-[#1877f2] px-5 py-2 text-sm font-semibold text-white transition hover:bg-[#166fe5]"
             >
-              ปิดหน้าต่าง
+              {t('extensionModal.closeBtn')}
             </button>
           </div>
         </div>
