@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   Plus,
   Save,
@@ -13,10 +13,21 @@ import {
   Tag,
 } from 'lucide-react';
 import MediaSortableGrid from '../MediaSortableGrid';
+import MediaSourceBadge from '../MediaSourceBadge';
+import MediaKindBadge from '../MediaKindBadge';
+import { detectMediaKind } from '../../utils/mediaKind';
 import ActionButton from '../ActionButton';
+import MobileBottomSheet from '../MobileBottomSheet';
 import { useLocalDraft } from '../../hooks/useLocalDraft';
 import { useUploadManager } from '../../contexts/UploadManagerContext';
 import { useI18n } from '../../contexts/I18nContext';
+import { useAuth } from '../../contexts/AuthContext';
+import {
+  saveLocalMediaBlob,
+  getLocalMediaBlob,
+  normalizeMediaSource,
+} from '../../utils/localMediaStore';
+import { HardDrive, Cloud } from 'lucide-react';
 
 const EMPTY_TEMPLATE = {
   id: null,
@@ -26,6 +37,7 @@ const EMPTY_TEMPLATE = {
   description: '',
   hashtags: [],
   shuffle_hashtags: false,
+  media_source: 'local',
   media: [],
 };
 
@@ -45,14 +57,21 @@ export default function TemplatesTab({
   onNotify,
 }) {
   const { t } = useI18n();
+  const { user } = useAuth();
+  const userId = user?.id || null;
   const [selectedId, setSelectedId] = useLocalDraft(
     'ap_fbo_template_selected_id',
     templates[0]?.id || null
   );
   const [draft, setDraft] = useLocalDraft(
     'ap_fbo_template_draft',
-    () => templates[0] || { ...EMPTY_TEMPLATE }
+    () =>
+      templates[0]
+        ? { ...templates[0], media_source: normalizeMediaSource(templates[0]) }
+        : { ...EMPTY_TEMPLATE }
   );
+  const [localFileMap, setLocalFileMap] = useState({}); // mediaId -> File
+  const [localPreviewUrls, setLocalPreviewUrls] = useState({}); // mediaId -> objectUrl
   const [categoryFilter, setCategoryFilter] = useState('ทั้งหมด');
   const [hashtagInput, setHashtagInput] = useState('');
   const [mediaUrlInput, setMediaUrlInput] = useState('');
@@ -60,6 +79,9 @@ export default function TemplatesTab({
   const [deleting, setDeleting] = useState(false);
   const [saveProgress, setSaveProgress] = useState('');
   const [saveError, setSaveError] = useState('');
+  const [failedMediaReport, setFailedMediaReport] = useState([]);
+  const [mobileEditorOpen, setMobileEditorOpen] = useState(false);
+  const [confirmDuplicateOpen, setConfirmDuplicateOpen] = useState(false);
   const { registerFile, enqueueTemplateSaveWithUploads } = useUploadManager();
 
   const categories = useMemo(() => {
@@ -75,23 +97,73 @@ export default function TemplatesTab({
     return templates.filter((tpl) => tpl.category === categoryFilter);
   }, [templates, categoryFilter]);
 
+  const mediaSource = normalizeMediaSource(draft);
+
+  const hydrateLocalPreviews = useCallback(
+    async (tpl, force = false) => {
+      const items = tpl?.media || [];
+      if (normalizeMediaSource(tpl) !== 'local' || items.length === 0) return;
+      const nextPreviews = {};
+      for (const item of items) {
+        const isLocalRef =
+          !item.url ||
+          item.url.startsWith('blob:') ||
+          item.url.startsWith('local:') ||
+          item.source === 'local';
+        if (!isLocalRef) continue;
+        if (!force && localPreviewUrls[item.id]) continue;
+        const blob = await getLocalMediaBlob(userId, item.id);
+        if (blob) {
+          nextPreviews[item.id] = URL.createObjectURL(blob);
+        }
+      }
+      if (Object.keys(nextPreviews).length > 0) {
+        setLocalPreviewUrls((prev) => ({ ...prev, ...nextPreviews }));
+      }
+    },
+    [userId, localPreviewUrls]
+  );
+
+  // Automatically hydrate Local IndexedDB previews on mount / page refresh
+  useEffect(() => {
+    if (normalizeMediaSource(draft) !== 'local') return;
+    const hasMissingLocal = (draft.media || []).some(
+      (m) =>
+        (!m.url || m.url.startsWith('local:') || m.url.startsWith('blob:')) &&
+        !localPreviewUrls[m.id]
+    );
+    if (hasMissingLocal) {
+      hydrateLocalPreviews(draft);
+    }
+  }, [userId, draft.id, draft.media, draft.media_source, localPreviewUrls, hydrateLocalPreviews]);
+
   const selectTemplate = (tpl) => {
     setSelectedId(tpl.id);
-    setDraft({ ...tpl });
+    const normalized = { ...tpl, media_source: normalizeMediaSource(tpl) };
+    setDraft(normalized);
+    hydrateLocalPreviews(normalized);
+    if (window.innerWidth < 1024) setMobileEditorOpen(true);
   };
 
   const handleNew = () => {
     setSelectedId(null);
-    setDraft({ ...EMPTY_TEMPLATE, title: 'เทมเพลตใหม่' });
+    setDraft({ ...EMPTY_TEMPLATE, media_source: 'local', title: 'เทมเพลตใหม่' });
+    if (window.innerWidth < 1024) setMobileEditorOpen(true);
   };
 
   const handleDuplicate = () => {
+    setConfirmDuplicateOpen(true);
+  };
+
+  const confirmDuplicate = () => {
     setSelectedId(null);
     setDraft({
       ...draft,
       id: null,
+      media_source: normalizeMediaSource(draft),
       title: `${draft.title || 'เทมเพลต'} (สำเนา)`,
     });
+    setConfirmDuplicateOpen(false);
   };
 
   const handleSave = async (e) => {
@@ -99,18 +171,76 @@ export default function TemplatesTab({
     if (!draft.title.trim() || saving) return;
     setSaving(true);
     setSaveError('');
-    setSaveProgress('กำลังส่งเข้าคิวอัปโหลดเบื้องหลัง...');
+    setFailedMediaReport([]);
+    const currentSource = normalizeMediaSource(draft.media_source);
+
     try {
-      const saved = await enqueueTemplateSaveWithUploads({
-        template: draft,
-        onTemplateSynced: (updatedTpl) => {
-          setSelectedId(updatedTpl.id);
-          setDraft(updatedTpl);
-        },
-      });
-      if (saved) {
-        setSelectedId(saved.id);
-        setDraft(saved);
+      if (currentSource === 'local') {
+        setSaveProgress('กำลังบันทึกไฟล์อ้างอิงในเครื่อง...');
+        const mediaToSave = [];
+        const rawMedia = draft.media || [];
+        for (let i = 0; i < rawMedia.length; i++) {
+          const item = rawMedia[i];
+          const pendingFile = localFileMap[item.id];
+          if (pendingFile) {
+            await saveLocalMediaBlob(userId, item.id, pendingFile, {
+              name: item.name || pendingFile.name,
+              type: item.type,
+            });
+          }
+          const isExternalUrl =
+            item.url &&
+            !item.url.startsWith('blob:') &&
+            !item.url.startsWith('local:') &&
+            !item.url.startsWith('data:');
+          mediaToSave.push({
+            id: item.id,
+            name: item.name || 'local-media',
+            type: item.type || 'image',
+            order: i,
+            source: 'local',
+            storage_provider: 'local',
+            origin_label: isExternalUrl
+              ? item.origin_label || item.url
+              : t('mediaSource.localFileOrigin'),
+            size: pendingFile?.size || item.size || 0,
+            url: isExternalUrl ? item.url : `local://${item.id}`,
+          });
+        }
+
+        const saved = await onSaveTemplate({
+          ...draft,
+          media_source: 'local',
+          media: mediaToSave,
+        });
+        if (saved) {
+          const normalized = { ...saved, media_source: 'local' };
+          setSelectedId(normalized.id);
+          setDraft(normalized);
+          hydrateLocalPreviews(normalized);
+        }
+        onNotify?.({
+          type: 'success',
+          title: t('mediaSource.localSaveSuccess'),
+          message: draft.title.trim(),
+        });
+      } else {
+        setSaveProgress('กำลังส่งเข้าคิวอัปโหลดเบื้องหลัง...');
+        const saved = await enqueueTemplateSaveWithUploads({
+          template: { ...draft, media_source: 'cloud' },
+          onTemplateSynced: (updatedTpl) => {
+            setSelectedId(updatedTpl.id);
+            setDraft({ ...updatedTpl, media_source: 'cloud' });
+          },
+        });
+        if (saved) {
+          const { failedMediaItems, ...cleanTpl } = saved;
+          setSelectedId(cleanTpl.id);
+          setDraft({ ...cleanTpl, media_source: 'cloud' });
+          if (Array.isArray(failedMediaItems) && failedMediaItems.length > 0) {
+            setFailedMediaReport(failedMediaItems);
+          }
+        }
       }
     } catch (err) {
       const raw = err?.message || JSON.stringify(err);
@@ -180,19 +310,41 @@ export default function TemplatesTab({
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
 
+    const currentSource = normalizeMediaSource(draft.media_source);
+    const nextFileMap = {};
+    const nextPreviews = {};
+
     const newItems = files.map((file, idx) => {
       const id = crypto.randomUUID();
       const isVideo = file.type.startsWith('video/');
+      const previewUrl = URL.createObjectURL(file);
       registerFile(id, file);
+      nextFileMap[id] = file;
+      nextPreviews[id] = previewUrl;
+      if (currentSource === 'local') {
+        saveLocalMediaBlob(userId, id, file, {
+          name: file.name,
+          type: isVideo ? 'video' : 'image',
+        }).catch(() => {});
+      }
       return {
         id,
         name: file.name,
         type: isVideo ? 'video' : 'image',
-        url: URL.createObjectURL(file),
+        url: previewUrl,
+        size: file.size,
+        source: currentSource,
+        storage_provider: currentSource === 'local' ? 'local' : 'mega',
+        origin_label:
+          currentSource === 'local'
+            ? t('mediaSource.localFileOrigin')
+            : 'Cloud (MEGA)',
         order: (draft.media?.length || 0) + idx,
       };
     });
 
+    setLocalFileMap((prev) => ({ ...prev, ...nextFileMap }));
+    setLocalPreviewUrls((prev) => ({ ...prev, ...nextPreviews }));
     setDraft((prev) => ({
       ...prev,
       media: [...(prev.media || []), ...newItems],
@@ -226,9 +378,9 @@ export default function TemplatesTab({
   }, [draft.media]);
 
   return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+    <div className="grid grid-cols-1 gap-5 lg:h-[calc(100vh-116px)] lg:min-h-[540px] lg:grid-cols-12 lg:overflow-hidden">
       {/* Left: Template List */}
-      <aside className="space-y-4 lg:col-span-4">
+      <aside className="flex flex-col space-y-4 lg:col-span-4 lg:min-h-0 lg:overflow-hidden">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-lg font-bold text-[#050505]">{t('templates.title')}</h2>
@@ -263,7 +415,7 @@ export default function TemplatesTab({
         </div>
 
         {/* Template Cards */}
-        <div className="space-y-2.5 max-h-[620px] overflow-y-auto pr-1">
+        <div className="space-y-2.5 overflow-y-auto pr-1 lg:min-h-0 lg:flex-1">
           {filteredTemplates.map((tpl) => {
             const active = tpl.id === selectedId;
             return (
@@ -288,8 +440,12 @@ export default function TemplatesTab({
                 <p className="mt-1.5 text-xs text-[#65676b] line-clamp-2">
                   {tpl.opening_text || tpl.description}
                 </p>
-                <div className="mt-2.5 flex items-center justify-between text-[11px] text-[#65676b]">
-                  <span>{t('templates.mediaCount', { count: tpl.media?.length || 0 })}</span>
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[#65676b]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span>{t('templates.mediaCount', { count: tpl.media?.length || 0 })}</span>
+                    <MediaSourceBadge source={tpl} compact />
+                    <MediaKindBadge kind={detectMediaKind(tpl.media || []).media_kind} compact />
+                  </div>
                   <span>{t('templates.tagCount', { count: tpl.hashtags?.length || 0 })}</span>
                 </div>
               </div>
@@ -298,11 +454,39 @@ export default function TemplatesTab({
         </div>
       </aside>
 
-      {/* Right: Template Editor */}
+      {/* Right: Template Editor (Desktop inline, Mobile slides up in Bottom Sheet) */}
       <form
         onSubmit={handleSave}
-        className="space-y-5 rounded-[24px] border border-[#dadde1] bg-[#f0f2f5]/45 p-4 sm:p-6 lg:col-span-8"
+        className={
+          mobileEditorOpen
+            ? 'fixed inset-x-0 bottom-0 z-[65] flex h-[92dvh] max-h-[92dvh] flex-col overflow-hidden rounded-t-[28px] border-t border-[#dadde1] bg-white shadow-[0_-12px_40px_rgba(0,0,0,0.25)] animate-sheet-up lg:static lg:z-auto lg:col-span-8 lg:flex lg:h-full lg:max-h-none lg:min-h-0 lg:overflow-hidden lg:rounded-[24px] lg:border lg:bg-[#f0f2f5]/45 lg:shadow-none lg:animate-none'
+            : 'hidden flex-col rounded-[24px] border border-[#dadde1] bg-[#f0f2f5]/45 lg:col-span-8 lg:flex lg:h-full lg:min-h-0 lg:overflow-hidden'
+        }
       >
+        {mobileEditorOpen && (
+          <div className="shrink-0 border-b border-[#dadde1] bg-white px-4 pt-2.5 pb-2.5 lg:hidden">
+            <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-[#dadde1]" />
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-sm font-bold text-[#050505]">
+                {selectedId ? t('templates.editBadge') : t('templates.newBadge')}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileEditorOpen(false)}
+                className="shrink-0 rounded-full bg-[#f0f2f5] px-3 py-1 text-[11px] font-semibold text-[#050505]"
+              >
+                ปิด
+              </button>
+            </div>
+          </div>
+        )}
+        <div
+          className={
+            mobileEditorOpen
+              ? 'flex-1 space-y-4 overflow-y-auto px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] lg:space-y-5 lg:p-6'
+              : 'flex-1 space-y-5 overflow-y-auto p-4 sm:p-6'
+          }
+        >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#dadde1] pb-4">
           <div className="flex items-center gap-2">
             <span className="rounded-full bg-[#e7f3ff] px-3 py-1 text-xs font-semibold text-[#1877f2]">
@@ -524,6 +708,96 @@ export default function TemplatesTab({
             </label>
           </div>
 
+          {/* Media Source Switcher: Local (Recommended Default) vs Cloud (MEGA) */}
+          <div className="space-y-2 rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/60 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#050505]">
+                {t('mediaSource.sectionTitle')}
+              </span>
+              <MediaSourceBadge source={mediaSource} compact />
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setDraft((prev) => ({ ...prev, media_source: 'local' }))}
+                className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition ${
+                  mediaSource === 'local'
+                    ? 'border-[#31a24c] bg-[#31a24c]/10 ring-1 ring-[#31a24c]/30'
+                    : 'border-[#dadde1] bg-white hover:border-[#31a24c]/50'
+                }`}
+              >
+                <div
+                  className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                    mediaSource === 'local'
+                      ? 'bg-[#31a24c] text-white'
+                      : 'bg-[#f0f2f5] text-[#65676b]'
+                  }`}
+                >
+                  <HardDrive className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-bold text-[#050505]">
+                      {t('mediaSource.localTitle')}
+                    </span>
+                    <span className="rounded-full bg-[#31a24c]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#1b6e2d]">
+                      {t('mediaSource.localBadge')}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-snug text-[#65676b]">
+                    {t('mediaSource.localShortDesc')}
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDraft((prev) => ({ ...prev, media_source: 'cloud' }))}
+                className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition ${
+                  mediaSource === 'cloud'
+                    ? 'border-[#f5b914] bg-[#f5b914]/15 ring-1 ring-[#f5b914]/40'
+                    : 'border-[#dadde1] bg-white hover:border-[#f5b914]/60'
+                }`}
+              >
+                <div
+                  className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                    mediaSource === 'cloud'
+                      ? 'bg-[#d99b00] text-white'
+                      : 'bg-[#f0f2f5] text-[#65676b]'
+                  }`}
+                >
+                  <Cloud className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-bold text-[#050505]">
+                      {t('mediaSource.cloudTitle')}
+                    </span>
+                    <span className="rounded-full bg-[#f5b914]/25 px-1.5 py-0.5 text-[10px] font-semibold text-[#7a5400]">
+                      {t('mediaSource.cloudBadge')}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-snug text-[#65676b]">
+                    {t('mediaSource.cloudShortDesc')}
+                  </p>
+                </div>
+              </button>
+            </div>
+
+            <div
+              className={`rounded-xl px-3 py-2 text-[11px] leading-relaxed ${
+                mediaSource === 'local'
+                  ? 'bg-[#31a24c]/10 text-[#1b6e2d]'
+                  : 'bg-[#f5b914]/20 text-[#7a5400]'
+              }`}
+            >
+              {mediaSource === 'local'
+                ? t('mediaSource.adviceLocal')
+                : t('mediaSource.adviceCloud')}
+            </div>
+          </div>
+
           {/* Optional URL input */}
           <div className="flex gap-2">
             <input
@@ -549,12 +823,93 @@ export default function TemplatesTab({
             </div>
           )}
 
+          {failedMediaReport.length > 0 && (
+            <div className="space-y-1.5 rounded-xl border border-[#e41e3f]/30 bg-[#e41e3f]/5 p-3 text-xs text-[#e41e3f]">
+              <div className="flex items-center justify-between">
+                <span className="font-bold">
+                  มี {failedMediaReport.length} ไฟล์ที่อัปโหลดไม่สำเร็จ (ถูกแยกออกจากรายการหลัก):
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFailedMediaReport([])}
+                  className="text-[11px] underline hover:opacity-80"
+                >
+                  ปิดแจ้งเตือน
+                </button>
+              </div>
+              <ul className="space-y-1 pl-4 text-[11px]">
+                {failedMediaReport.map((fm) => (
+                  <li key={fm.id} className="list-disc">
+                    <strong>{fm.name}</strong> ({fm.type}) — <span className="font-mono">{fm.error}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <MediaSortableGrid
-            media={draft.media}
+            media={(draft.media || []).map((m) => ({
+              ...m,
+              url: localPreviewUrls[m.id] || m.url,
+              source: m.source || mediaSource,
+            }))}
             onChange={(nextMedia) => setDraft({ ...draft, media: nextMedia })}
+            onRetryLocal={() => hydrateLocalPreviews(draft, true)}
           />
         </div>
+        </div>
       </form>
+
+      {mobileEditorOpen && (
+        <div
+          onClick={() => setMobileEditorOpen(false)}
+          className="animate-backdrop-fade fixed inset-0 z-[60] bg-black/45 backdrop-blur-[2px] lg:hidden"
+        />
+      )}
+
+      {/* Duplicate Confirmation Modal (Desktop & Mobile) */}
+      {confirmDuplicateOpen && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmDuplicateOpen(false);
+          }}
+          className="animate-backdrop-fade fixed inset-0 z-[95] flex items-center justify-center bg-[#1c1e21]/60 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm space-y-4 rounded-[24px] border border-[#dadde1] bg-white p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#e7f3ff] text-[#1877f2]">
+                <Copy className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <h3 className="text-sm font-bold text-[#050505]">
+                  {t('templates.confirmDupTitle')}
+                </h3>
+                <p className="text-xs leading-relaxed text-[#65676b]">
+                  {t('templates.confirmDupDesc', { name: draft.title || 'Template' })}
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDuplicateOpen(false)}
+                className="rounded-full border border-[#dadde1] px-4 py-2 text-xs font-semibold text-[#65676b] hover:bg-[#f0f2f5]"
+              >
+                {t('templates.confirmDupCancel')}
+              </button>
+              <button
+                type="button"
+                onClick={confirmDuplicate}
+                className="rounded-full bg-[#1877f2] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#166fe5]"
+              >
+                {t('templates.confirmDupOk')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

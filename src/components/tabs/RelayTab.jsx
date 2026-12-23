@@ -12,13 +12,24 @@ import {
   Zap,
   FlaskConical,
   Radio,
+  ChevronRight,
+  FileText,
+  Users,
 } from 'lucide-react';
 import AntiSpamGuard from '../AntiSpamGuard';
 import ActionButton from '../ActionButton';
+import MediaSourceBadge from '../MediaSourceBadge';
+import MediaKindBadge from '../MediaKindBadge';
+import { detectMediaKind } from '../../utils/mediaKind';
+import { TemplatePickerModal, CategoryPickerModal } from '../PickerModals';
+import MobileBottomSheet from '../MobileBottomSheet';
 import { DEFAULT_ANTI_SPAM } from '../../data/mockData';
 import { evaluateAntiSpamRisk } from '../../utils/templateEngine';
+import { normalizeMediaSource } from '../../utils/localMediaStore';
+import { getSavedAntiSpamDefaults } from '../../utils/antiSpamPrefs';
 import { useLocalDraft } from '../../hooks/useLocalDraft';
 import { useI18n } from '../../contexts/I18nContext';
+import { useAuth } from '../../contexts/AuthContext';
 
 function normalizeDelayConfig(cfg) {
   const clampedMin = Math.max(5, Math.round(Number(cfg?.minDelaySec ?? 5)) || 5);
@@ -29,16 +40,49 @@ function normalizeDelayConfig(cfg) {
   };
 }
 
+function estimateTotalDurationLabel(postCount, antiSpam = {}, locale = 'th') {
+  const count = Math.max(0, Number(postCount || 0));
+  if (count === 0) return '';
+  const perPostWorkSec = 10; // open tab + hydrate + paste + attach media
+  const isAntiSpamOn = antiSpam?.enabled !== false;
+  const minDelay = isAntiSpamOn ? Math.max(5, Number(antiSpam?.minDelaySec ?? 5)) : 1;
+  const maxDelay = isAntiSpamOn ? Math.max(minDelay * 2, Number(antiSpam?.maxDelaySec ?? minDelay * 2)) : 1;
+  const avgDelay = (minDelay + maxDelay) / 2;
+  const batchCooldownOn = isAntiSpamOn && antiSpam?.batchCooldownEnabled !== false;
+  const batchSize = Math.max(1, Number(antiSpam?.batchSize ?? 4));
+  const cooldownSec = Math.min(20, Number(antiSpam?.cooldownMin ?? 15)) * 60;
+
+  let totalSec = count * perPostWorkSec;
+  if (count > 1) {
+    const gaps = count - 1;
+    const cooldownGaps = batchCooldownOn ? Math.floor((count - 1) / batchSize) : 0;
+    const normalGaps = Math.max(0, gaps - cooldownGaps);
+    totalSec += normalGaps * avgDelay + cooldownGaps * cooldownSec;
+  }
+
+  const mins = Math.floor(totalSec / 60);
+  const secs = Math.round(totalSec % 60);
+  if (locale === 'en') {
+    return mins > 0 ? `~${mins}m ${secs > 0 ? `${secs}s` : ''}`.trim() : `~${secs}s`;
+  }
+  if (locale === 'lo') {
+    return mins > 0 ? `~${mins} ນາທີ ${secs > 0 ? `${secs} ວິ` : ''}`.trim() : `~${secs} ວິ`;
+  }
+  return mins > 0 ? `~${mins} นาที ${secs > 0 ? `${secs} วิ` : ''}`.trim() : `~${secs} วิ`;
+}
+
 function RelayRuleCard({
   rule,
-  tpl,
-  cat,
+  tpls = [],
+  cats = [],
+  groups = [],
+  isRuleRunning = false,
   onSaveRelayRule,
   onDeleteRelayRule,
   onRunRuleNow,
   onNotify,
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [busyAction, setBusyAction] = useState(null);
   const [ruleConfig, setRuleConfig] = useState(() =>
@@ -63,6 +107,12 @@ function RelayRuleCard({
 
   const isDryRun = ruleConfig.dryRun !== undefined ? Boolean(ruleConfig.dryRun) : true;
   const isAntiSpamOn = ruleConfig.enabled !== false;
+
+  const estimatedPosts = cats.reduce((sum, cat) => {
+    const cnt = groups.filter((g) => g.category_id === cat.id && g.enabled).length;
+    return sum + cnt * Math.max(1, tpls.length);
+  }, 0);
+  const etaLabel = estimateTotalDurationLabel(estimatedPosts, ruleConfig, locale);
 
   const handleToggleDryRun = async () => {
     if (busyAction) return;
@@ -120,12 +170,12 @@ function RelayRuleCard({
   return (
     <div className="overflow-hidden rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/40 transition">
       {/* Main Row */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4">
+      <div className="flex flex-col gap-2.5 bg-white p-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3 sm:p-4">
         <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <Repeat className="h-4 w-4 text-[#1877f2]" />
-            <span className="text-sm font-semibold text-[#050505]">{rule.name}</span>
-            <span className="rounded-full bg-[#e7f3ff] px-2.5 py-0.5 text-[11px] font-semibold text-[#1877f2]">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <Repeat className="h-3.5 w-3.5 shrink-0 text-[#1877f2] sm:h-4 sm:w-4" />
+            <span className="text-xs font-semibold text-[#050505] sm:text-sm">{rule.name}</span>
+            <span className="rounded-full bg-[#e7f3ff] px-2 py-0.5 text-[10px] font-semibold text-[#1877f2] sm:px-2.5 sm:text-[11px]">
               {rule.schedule_type === 'daily'
                 ? `${t('relay.scheduleDaily')} ${rule.run_at} (${rule.repeat_count}×)`
                 : rule.schedule_type === 'once'
@@ -176,16 +226,54 @@ function RelayRuleCard({
                 </>
               )}
             </span>
+
+            {estimatedPosts > 0 && etaLabel && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#f0f2f5] px-2.5 py-0.5 text-[11px] font-semibold text-[#050505]">
+                <CalendarClock className="h-3 w-3 text-[#1877f2]" />
+                {estimatedPosts} posts • {etaLabel}
+              </span>
+            )}
           </div>
 
-          <p className="text-xs text-[#65676b]">
-            {t('relay.ruleTemplate')} <strong>{tpl?.title || t('relay.missingTpl')}</strong> ↔{' '}
-            {t('relay.ruleCategory')} <strong>{cat?.name || t('relay.missingCat')}</strong>
-          </p>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#65676b]">
+            <span>
+              {t('relay.ruleTemplate')}
+              {tpls.length > 1 && (
+                <strong className="ml-1 text-[#1877f2]">({tpls.length})</strong>
+              )}
+            </span>
+            {tpls.length === 0 ? (
+              <strong className="text-[#e41e3f]">{t('relay.missingTpl')}</strong>
+            ) : (
+              tpls.map((itemTpl, idx) => (
+                <span
+                  key={itemTpl.id}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#f0f2f5] px-2 py-0.5 text-[11px] font-semibold text-[#050505]"
+                >
+                  {tpls.length > 1 && (
+                    <span className="text-[#1877f2]">#{idx + 1}</span>
+                  )}
+                  <span>{itemTpl.title}</span>
+                  <MediaSourceBadge source={itemTpl} compact />
+                  <MediaKindBadge kind={detectMediaKind(itemTpl.media || []).media_kind} compact />
+                </span>
+              ))
+            )}
+            <span>↔ {t('relay.ruleCategory')}</span>
+            {cats.length === 0 ? (
+              <strong className="text-[#e41e3f]">{t('relay.missingCat')}</strong>
+            ) : (
+              cats.map((c) => (
+                <strong key={c.id} className="text-[#050505]">
+                  {c.name}
+                </strong>
+              ))
+            )}
+          </div>
         </div>
 
         {/* Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <ActionButton
             type="button"
             loading={busyAction === 'dryrun'}
@@ -215,9 +303,11 @@ function RelayRuleCard({
 
           <ActionButton
             type="button"
-            loading={busyAction === 'run'}
-            progressText={t('relay.sending')}
+            loading={busyAction === 'run' || isRuleRunning}
+            disabled={busyAction === 'run' || isRuleRunning}
+            progressText={isRuleRunning ? t('relay.runningInProgress') : t('relay.sending')}
             onClick={async () => {
+              if (isRuleRunning) return;
               setBusyAction('run');
               try {
                 await onRunRuleNow({ ...rule, anti_spam: ruleConfig });
@@ -225,7 +315,11 @@ function RelayRuleCard({
                 setBusyAction(null);
               }
             }}
-            className="rounded-full bg-[#1877f2] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#166fe5]"
+            className={`rounded-full px-3.5 py-1.5 text-xs font-semibold text-white ${
+              isRuleRunning
+                ? 'bg-[#1877f2]/80'
+                : 'bg-[#1877f2] hover:bg-[#166fe5]'
+            }`}
           >
             <Play className="mr-1 inline h-3.5 w-3.5" />
             {t('relay.runNowBtn')}
@@ -283,12 +377,33 @@ function RelayRuleCard({
         </div>
       </div>
 
-      {/* Accordion: Per-Rule Anti-Spam & Queue Settings */}
+      {/* Settings: Desktop inline accordion, Mobile slide-up bottom sheet */}
       {expanded && (
-        <form
-          onSubmit={handleSaveRuleSettings}
-          className="space-y-4 border-t border-[#dadde1] bg-[#f0f2f5]/70 p-4"
-        >
+        <>
+          <div
+            onClick={() => setExpanded(false)}
+            className="animate-backdrop-fade fixed inset-0 z-[60] bg-black/45 backdrop-blur-[2px] lg:hidden"
+          />
+          <form
+            onSubmit={handleSaveRuleSettings}
+            className="fixed inset-x-0 bottom-0 z-[65] flex max-h-[88dvh] flex-col overflow-hidden rounded-t-[28px] border-t border-[#dadde1] bg-[#f0f2f5] shadow-[0_-12px_40px_rgba(0,0,0,0.25)] animate-sheet-up lg:static lg:z-auto lg:block lg:max-h-none lg:space-y-4 lg:overflow-visible lg:rounded-none lg:border-t lg:border-[#dadde1] lg:bg-[#f0f2f5]/70 lg:p-4 lg:shadow-none lg:animate-none"
+          >
+            <div className="shrink-0 border-b border-[#dadde1] bg-white px-4 pt-2.5 pb-2.5 lg:hidden">
+              <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-[#dadde1]" />
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-sm font-bold text-[#050505]">
+                  {t('relay.settingsBtn')} — {rule.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setExpanded(false)}
+                  className="shrink-0 rounded-full bg-[#f0f2f5] px-3 py-1 text-[11px] font-semibold text-[#050505]"
+                >
+                  ปิด
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 space-y-4 overflow-y-auto px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] lg:overflow-visible lg:p-0">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
             {/* 1. Enable/Disable Anti-Spam Guard */}
             <div className="rounded-2xl border border-[#dadde1] bg-white p-3.5">
@@ -473,7 +588,9 @@ function RelayRuleCard({
               {t('relay.accSaveBtn')}
             </ActionButton>
           </div>
+            </div>
         </form>
+        </>
       )}
     </div>
   );
@@ -482,60 +599,120 @@ function RelayRuleCard({
 export default function RelayTab({
   templates,
   categories,
+  groups = [],
   relayRules,
+  jobRuns = [],
+  onOpenPreview,
   onSaveRelayRule,
   onDeleteRelayRule,
   onRunRuleNow,
   onNotify,
 }) {
   const { t } = useI18n();
+  const { user } = useAuth();
   const [savingRule, setSavingRule] = useState(false);
-  const [draft, setDraft] = useLocalDraft('ap_fbo_relay_draft', {
+  const [tplPickerOpen, setTplPickerOpen] = useState(false);
+  const [catPickerOpen, setCatPickerOpen] = useState(false);
+  const [draft, setDraft] = useLocalDraft('ap_fbo_relay_draft', () => ({
     name: 'Relay Rule ใหม่',
     templateId: templates[0]?.id || '',
+    templateIds: templates[0]?.id ? [templates[0].id] : [],
     categoryId: categories[0]?.id || '',
-    scheduleType: 'daily',
+    categoryIds: categories[0]?.id ? [categories[0].id] : [],
+    scheduleType: 'now',
     runAt: '09:30',
     repeatCount: 1,
-    antiSpam: { ...DEFAULT_ANTI_SPAM },
+    antiSpam: getSavedAntiSpamDefaults(user?.id || null),
     dryRun: true,
-  });
+  }));
 
   const { name, templateId, categoryId, scheduleType, runAt, repeatCount, antiSpam } = draft;
   const dryRun = draft.dryRun !== undefined ? Boolean(draft.dryRun) : true;
   const setField = (key, val) => setDraft((prev) => ({ ...prev, [key]: val }));
 
-  const effectiveTemplateId = templateId || templates[0]?.id || '';
-  const effectiveCategoryId = categoryId || categories[0]?.id || '';
-  const selectedTemplate =
-    templates.find((t) => t.id === effectiveTemplateId) || templates[0];
+  const effectiveTemplateIds =
+    Array.isArray(draft.templateIds) && draft.templateIds.length > 0
+      ? draft.templateIds.filter((id) => templates.some((t) => t.id === id))
+      : templateId && templates.some((t) => t.id === templateId)
+        ? [templateId]
+        : templates[0]?.id
+          ? [templates[0].id]
+          : [];
+
+  const effectiveCategoryIds =
+    Array.isArray(draft.categoryIds) && draft.categoryIds.length > 0
+      ? draft.categoryIds.filter((id) => categories.some((c) => c.id === id))
+      : categoryId && categories.some((c) => c.id === categoryId)
+        ? [categoryId]
+        : categories[0]?.id
+          ? [categories[0].id]
+          : [];
+
+  const selectedTemplates = effectiveTemplateIds
+    .map((id) => templates.find((t) => t.id === id))
+    .filter(Boolean);
+  const selectedCategories = effectiveCategoryIds
+    .map((id) => categories.find((c) => c.id === id))
+    .filter(Boolean);
+
+  const selectedTemplate = selectedTemplates[0] || templates[0];
   const { level } = evaluateAntiSpamRisk(antiSpam, selectedTemplate || {});
   const isBlockedByRed = level === 'red' && !antiSpam.acknowledgeHighRisk;
 
   const handleSaveRule = async (e) => {
     e.preventDefault();
     if (isBlockedByRed || savingRule) return;
+    if (effectiveTemplateIds.length === 0 || effectiveCategoryIds.length === 0) {
+      onNotify?.({
+        type: 'warning',
+        title: effectiveTemplateIds.length === 0 ? t('relay.missingTpl') : t('relay.missingCat'),
+      });
+      return;
+    }
     setSavingRule(true);
     try {
+      let normalizedRunAt = null;
+      if (scheduleType === 'once' && runAt) {
+        const dt = new Date(runAt);
+        normalizedRunAt = Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+      } else if (scheduleType === 'daily' && runAt) {
+        const timeMatch = /^(\d{1,2}):(\d{2})$/.exec(String(runAt).trim());
+        if (timeMatch) {
+          const dt = new Date();
+          dt.setHours(Number(timeMatch[1]), Number(timeMatch[2]), 0, 0);
+          normalizedRunAt = dt.toISOString();
+        } else {
+          const dt = new Date(runAt);
+          normalizedRunAt = Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+        }
+      }
+
       await onSaveRelayRule({
         name: name.trim() || 'Relay Rule',
-        template_id: effectiveTemplateId || null,
-        group_category_id: effectiveCategoryId || null,
+        template_id: effectiveTemplateIds[0] || null,
+        group_category_id: effectiveCategoryIds[0] || null,
         schedule_type: scheduleType,
-        run_at: runAt,
+        run_at: scheduleType === 'now' ? null : normalizedRunAt,
         repeat_count: Number(repeatCount),
-        anti_spam: { ...antiSpam, repeatPerDay: Number(repeatCount), dryRun },
+        anti_spam: {
+          ...antiSpam,
+          repeatPerDay: Number(repeatCount),
+          dryRun,
+          templateIds: effectiveTemplateIds,
+          categoryIds: effectiveCategoryIds,
+          scheduleTimeLabel: scheduleType === 'daily' ? runAt : null,
+        },
         enabled: true,
       });
       onNotify?.({
         type: 'success',
-        title: 'บันทึก Relay Rule สำเร็จ',
-        message: name.trim() || 'Relay Rule',
+        title: t('relay.saveRuleBtn'),
+        message: `${name.trim() || 'Relay Rule'} — ${effectiveTemplateIds.length} Template(s) → ${effectiveCategoryIds.length} Category(s)`,
       });
     } catch (err) {
       onNotify?.({
         type: 'error',
-        title: 'บันทึก Relay Rule ล้มเหลว',
+        title: 'สร้าง Relay Rule ล้มเหลว',
         rawError: err?.message || JSON.stringify(err),
       });
     } finally {
@@ -582,36 +759,93 @@ export default function RelayTab({
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {/* Template Modal Picker Button */}
             <div>
-              <label className="text-xs font-semibold text-[#050505]">{t('relay.templateLabel')}</label>
-              <select
-                value={effectiveTemplateId}
-                onChange={(e) => setField('templateId', e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-[#dadde1] bg-white px-3 py-2 text-sm outline-none focus:border-[#1877f2]"
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-[#050505]">{t('relay.templateLabel')}</label>
+                {selectedTemplates.length === 1 && (
+                  <MediaSourceBadge source={selectedTemplates[0]} compact />
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setTplPickerOpen(true)}
+                className="mt-1.5 flex w-full items-center justify-between gap-2 rounded-xl border border-[#dadde1] bg-white px-3 py-2.5 text-left transition hover:border-[#1877f2] hover:bg-[#e7f3ff]/30"
               >
-                {templates.map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>
-                    {tpl.title}
-                  </option>
-                ))}
-              </select>
+                <div className="flex min-w-0 items-center gap-2">
+                  <FileText className="h-4 w-4 shrink-0 text-[#1877f2]" />
+                  <div className="min-w-0">
+                    {selectedTemplates.length === 0 ? (
+                      <span className="text-xs text-[#65676b]">{t('campaigns.noTemplates')}</span>
+                    ) : selectedTemplates.length === 1 ? (
+                      <span className="block truncate text-xs font-semibold text-[#050505] sm:text-sm">
+                        {selectedTemplates[0].title}
+                      </span>
+                    ) : (
+                      <span className="block truncate text-xs font-semibold text-[#050505] sm:text-sm">
+                        {selectedTemplates.length} Templates (#1 {selectedTemplates[0].title}...)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-[#65676b]" />
+              </button>
+              {selectedTemplates.length > 1 && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {selectedTemplates.map((st, idx) => (
+                    <span
+                      key={st.id}
+                      className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-[#050505] ring-1 ring-[#dadde1]"
+                    >
+                      <strong className="text-[#1877f2]">#{idx + 1}</strong>
+                      <span className="max-w-[110px] truncate">{st.title}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
+            {/* Category Modal Picker Button */}
             <div>
               <label className="text-xs font-semibold text-[#050505]">
                 {t('relay.categoryLabel')}
               </label>
-              <select
-                value={effectiveCategoryId}
-                onChange={(e) => setField('categoryId', e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-[#dadde1] bg-white px-3 py-2 text-sm outline-none focus:border-[#1877f2]"
+              <button
+                type="button"
+                onClick={() => setCatPickerOpen(true)}
+                className="mt-1.5 flex w-full items-center justify-between gap-2 rounded-xl border border-[#dadde1] bg-white px-3 py-2.5 text-left transition hover:border-[#1877f2] hover:bg-[#e7f3ff]/30"
               >
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+                <div className="flex min-w-0 items-center gap-2">
+                  <Users className="h-4 w-4 shrink-0 text-[#1877f2]" />
+                  <div className="min-w-0">
+                    {selectedCategories.length === 0 ? (
+                      <span className="text-xs text-[#65676b]">{t('campaigns.noCategories')}</span>
+                    ) : selectedCategories.length === 1 ? (
+                      <span className="block truncate text-xs font-semibold text-[#050505] sm:text-sm">
+                        {selectedCategories[0].name}
+                      </span>
+                    ) : (
+                      <span className="block truncate text-xs font-semibold text-[#050505] sm:text-sm">
+                        {selectedCategories.length} Categories ({selectedCategories[0].name}...)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-[#65676b]" />
+              </button>
+              {selectedCategories.length > 1 && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {selectedCategories.map((sc, idx) => (
+                    <span
+                      key={sc.id}
+                      className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-[#050505] ring-1 ring-[#dadde1]"
+                    >
+                      <strong className="text-[#1877f2]">#{idx + 1}</strong>
+                      <span className="max-w-[110px] truncate">{sc.name}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -624,7 +858,7 @@ export default function RelayTab({
 
             <div className="grid grid-cols-3 gap-2">
               {[
-                { id: 'now', label: t('relay.scheduleNow') },
+                { id: 'now', label: t('relay.scheduleNow'), recommended: true },
                 { id: 'once', label: t('relay.scheduleOnce') },
                 { id: 'daily', label: t('relay.scheduleDaily') },
               ].map((opt) => (
@@ -632,13 +866,18 @@ export default function RelayTab({
                   key={opt.id}
                   type="button"
                   onClick={() => setField('scheduleType', opt.id)}
-                  className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
                     scheduleType === opt.id
                       ? 'border-[#1877f2] bg-[#e7f3ff] text-[#1877f2]'
                       : 'border-[#dadde1] bg-white text-[#65676b]'
                   }`}
                 >
-                  {opt.label}
+                  <span>{opt.label}</span>
+                  {opt.recommended && (
+                    <span className="rounded-full bg-[#31a24c]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#1b6e2d]">
+                      {t('relay.scheduleRecommended')}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -741,15 +980,40 @@ export default function RelayTab({
 
         <div className="space-y-3">
           {relayRules.map((rule) => {
-            const tpl = templates.find((t) => t.id === rule.template_id);
-            const cat = categories.find((c) => c.id === rule.group_category_id);
+            const ruleTplIds =
+              Array.isArray(rule.anti_spam?.templateIds) && rule.anti_spam.templateIds.length > 0
+                ? rule.anti_spam.templateIds
+                : rule.template_id
+                  ? [rule.template_id]
+                  : [];
+            const ruleCatIds =
+              Array.isArray(rule.anti_spam?.categoryIds) && rule.anti_spam.categoryIds.length > 0
+                ? rule.anti_spam.categoryIds
+                : rule.group_category_id
+                  ? [rule.group_category_id]
+                  : [];
+
+            const tpls = ruleTplIds
+              .map((id) => templates.find((t) => t.id === id))
+              .filter(Boolean);
+            const cats = ruleCatIds
+              .map((id) => categories.find((c) => c.id === id))
+              .filter(Boolean);
+
+            const isRuleRunning = jobRuns.some(
+              (r) =>
+                r.relay_rule_id === rule.id &&
+                (r.status === 'running' || r.status === 'paused' || r.status === 'pending')
+            );
 
             return (
               <RelayRuleCard
                 key={rule.id}
                 rule={rule}
-                tpl={tpl}
-                cat={cat}
+                tpls={tpls}
+                cats={cats}
+                groups={groups}
+                isRuleRunning={isRuleRunning}
                 onSaveRelayRule={onSaveRelayRule}
                 onDeleteRelayRule={onDeleteRelayRule}
                 onRunRuleNow={onRunRuleNow}
@@ -759,6 +1023,37 @@ export default function RelayTab({
           })}
         </div>
       </div>
+
+      {/* Multi-Select Picker Modals */}
+      <TemplatePickerModal
+        isOpen={tplPickerOpen}
+        onClose={() => setTplPickerOpen(false)}
+        templates={templates}
+        selectedIds={effectiveTemplateIds}
+        onOpenPreview={onOpenPreview}
+        onConfirm={(ids) =>
+          setDraft((prev) => ({
+            ...prev,
+            templateIds: ids,
+            templateId: ids[0] || '',
+          }))
+        }
+      />
+
+      <CategoryPickerModal
+        isOpen={catPickerOpen}
+        onClose={() => setCatPickerOpen(false)}
+        categories={categories}
+        groups={groups}
+        selectedIds={effectiveCategoryIds}
+        onConfirm={(ids) =>
+          setDraft((prev) => ({
+            ...prev,
+            categoryIds: ids,
+            categoryId: ids[0] || '',
+          }))
+        }
+      />
     </div>
   );
 }

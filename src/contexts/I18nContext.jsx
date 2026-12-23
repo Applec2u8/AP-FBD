@@ -61,20 +61,63 @@ export function I18nProvider({ children }) {
   const translateSystemNote = useCallback(
     (rawNote) => {
       if (!rawNote) return { label: '', raw: '' };
+      const str = String(rawNote).trim();
+      const lower = str.toLowerCase();
+
+      // Dynamic status badges saved in any previous locale
+      if (lower.includes('dry-run mode')) {
+        const dryLabels = {
+          en: 'Dry-Run Mode (Post button not clicked)',
+          th: 'Dry-Run Mode (ไม่ได้กดโพสต์จริง)',
+          lo: 'Dry-Run Mode (ບໍ່ໄດ້ກົດໂພສຈິງ)',
+        };
+        return { label: dryLabels[locale] || dryLabels.en, raw: str };
+      }
+      if (str === 'stopped_by_user' || str === 'Stopped by Kill-Switch' || str === 'หยุดโดย Kill-Switch' || str === 'ຢຸດໂດຍ Kill-Switch') {
+        const stopLabels = {
+          en: 'Stopped by user',
+          th: 'หยุดโดยผู้ใช้',
+          lo: 'ຢຸດໂດຍຜູ້ໃຊ້',
+        };
+        return { label: stopLabels[locale] || stopLabels.en, raw: str };
+      }
+      if (str === 'skipped_by_user') {
+        const skipLabels = {
+          en: 'Skipped by user',
+          th: 'ข้ามโดยผู้ใช้',
+          lo: 'ຂ້າມໂດຍຜູ້ໃຊ້',
+        };
+        return { label: skipLabels[locale] || skipLabels.en, raw: str };
+      }
+      if (str === 'Stopped while queued') {
+        const qLabels = {
+          en: 'Stopped while queued',
+          th: 'ยกเลิกระหว่างรอคิว',
+          lo: 'ຍົກເລີກລະຫວ່າງລໍຖ້າຄິວ',
+        };
+        return { label: qLabels[locale] || qLabels.en, raw: str };
+      }
+      if (lower.includes('video_guard_emergency_stopped')) {
+        return { label: t('campaigns.videoGuardStoppedNote'), raw: str };
+      }
+
       const knownKeys = [
         'extension_not_connected',
         'composer_not_found',
         'media_preview_timeout',
         'media_input_not_found_in_dialog',
+        'local_media_missing',
+        'paused_tab_switched',
+        'video_guard_force_stopped',
       ];
       for (const k of knownKeys) {
-        if (rawNote === k || rawNote.startsWith(`${k} `)) {
-          return { label: t(`errors.${k}`), raw: rawNote };
+        if (str === k || str.startsWith(`${k} `) || str.startsWith(`${k}:`)) {
+          return { label: t(`errors.${k}`), raw: str };
         }
       }
-      return { label: rawNote, raw: '' };
+      return { label: str, raw: '' };
     },
-    [t]
+    [t, locale]
   );
 
   return (

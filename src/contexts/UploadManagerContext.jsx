@@ -7,15 +7,19 @@ import React, {
   useCallback,
 } from 'react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-
-const UPLOAD_STORAGE_KEY = 'ap_fbo_upload_jobs_v1';
-const BUCKET_NAME = 'template-media';
+import { useAuth } from './AuthContext';
 
 const UploadManagerContext = createContext(null);
 
-function loadPersistedJobs() {
+function getUploadStorageKey(userId) {
+  return userId ? `ap_fbd_u_${userId}_upload_jobs_v1` : null;
+}
+
+function loadPersistedJobs(userId) {
+  const key = getUploadStorageKey(userId);
+  if (!key) return [];
   try {
-    const raw = localStorage.getItem(UPLOAD_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -43,10 +47,14 @@ async function computeFileSha256(file) {
   return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function uploadFileWithProgress({
+function uploadFileToMegaWithProgress({
   file,
-  storagePath,
-  signedUploadUrl,
+  templateId,
+  contentSha256,
+  sortOrder,
+  mediaType,
+  accessToken,
+  uploadEndpoint,
   signal,
   onProgress,
 }) {
@@ -60,11 +68,31 @@ function uploadFileWithProgress({
       reject(new Error('Supabase is not configured'));
       return;
     }
+    if (!accessToken) {
+      reject(new Error('UNAUTHORIZED: Missing user session token'));
+      return;
+    }
 
-    const endpoint = signedUploadUrl
-      ? signedUploadUrl
-      : `${supabaseUrl.replace(/\/$/, '')}/storage/v1/object/${BUCKET_NAME}/${storagePath}`;
-    const method = signedUploadUrl ? 'PUT' : 'POST';
+    const maxBytes = 25 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      reject(
+        new Error(
+          `ไฟล์ขนาด ${(file.size / 1024 / 1024).toFixed(1)} MB เกินลิมิต Edge Function ฟรี (สูงสุด 25 MB ต่อไฟล์) — แนะนำให้บีบอัดวิดีโอก่อนอัปโหลด`
+        )
+      );
+      return;
+    }
+
+    const baseEndpoint =
+      uploadEndpoint || `${supabaseUrl.replace(/\/$/, '')}/functions/v1/mega-storage`;
+    const params = new URLSearchParams({
+      template_id: templateId,
+      content_sha256: contentSha256,
+      sort_order: String(sortOrder ?? 0),
+      media_type: mediaType || 'image',
+      file_name: file.name || 'media',
+    });
+    const endpoint = `${baseEndpoint}?${params.toString()}`;
 
     const xhr = new XMLHttpRequest();
 
@@ -79,62 +107,51 @@ function uploadFileWithProgress({
     }
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    xhr.open(method, endpoint, true);
-    if (!signedUploadUrl) {
-      xhr.setRequestHeader('apikey', supabaseKey);
-      xhr.setRequestHeader('Authorization', `Bearer ${supabaseKey}`);
-      xhr.setRequestHeader('x-upsert', 'true');
-    }
-    if (file.type) {
-      xhr.setRequestHeader('Content-Type', file.type);
-    }
+    xhr.open('POST', endpoint, true);
+    xhr.setRequestHeader('apikey', supabaseKey);
+    xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
 
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable && onProgress) {
-        const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+        const pct = Math.min(95, Math.round((evt.loaded / evt.total) * 100));
         onProgress(pct);
       }
     };
 
     xhr.onload = () => {
       signal?.removeEventListener('abort', onAbort);
-      if (xhr.status >= 200 && xhr.status < 300) {
-        const { data } = supabase.storage.from(BUCKET_NAME).getPublicUrl(storagePath);
+      let parsed = null;
+      try {
+        parsed = JSON.parse(xhr.responseText);
+      } catch {
+        parsed = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300 && parsed?.ok) {
         onProgress?.(100);
-        resolve(data.publicUrl);
+        resolve(parsed);
       } else {
-        let errText = xhr.responseText || `HTTP ${xhr.status}`;
-        try {
-          const parsed = JSON.parse(xhr.responseText);
-          errText = parsed.message || parsed.error || errText;
-        } catch {
-          // keep raw text
-        }
-        reject(new Error(`Storage upload failed (${xhr.status}): ${errText}`));
+        const errText =
+          parsed?.error || parsed?.message || xhr.responseText || `HTTP ${xhr.status}`;
+        reject(new Error(`MEGA upload failed (${xhr.status}): ${errText}`));
       }
     };
 
     xhr.onerror = () => {
       signal?.removeEventListener('abort', onAbort);
-      reject(new Error('Network error during file upload'));
+      reject(new Error('Network error during MEGA upload via Edge Function'));
     };
 
     xhr.send(file);
   });
 }
 
-async function dataUrlToFile(dataUrl, fileName) {
-  const res = await fetch(dataUrl);
-  const blob = await res.blob();
-  return new File([blob], fileName || 'media.jpg', {
-    type: blob.type || 'image/jpeg',
-  });
-}
-
 /**
- * Calls Supabase Edge Function `template-media-plan` (with direct table fallback if Edge Function is not deployed yet)
+ * Calls Supabase Edge Function `template-media-plan` strictly authenticated as current user.
+ * Falls back to direct RLS-scoped `template_media_index` lookup for this user_id + template_id.
  */
-async function planTemplateMedia({ templateId, planItems }) {
+async function planTemplateMedia({ userId, templateId, planItems }) {
   if (!isSupabaseConfigured || !supabase) {
     throw new Error('Supabase is not configured');
   }
@@ -143,7 +160,6 @@ async function planTemplateMedia({ templateId, planItems }) {
     const { data, error } = await supabase.functions.invoke('template-media-plan', {
       body: {
         template_id: templateId,
-        bucket: BUCKET_NAME,
         items: planItems,
       },
     });
@@ -151,65 +167,131 @@ async function planTemplateMedia({ templateId, planItems }) {
       return data;
     }
   } catch {
-    // Fall through to direct template_media_index lookup
+    // Fall through to RLS-scoped direct index query
   }
 
-  // Fallback: query template_media_index directly for this template_id
+  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
   const hashes = planItems.map((i) => i.content_sha256).filter(Boolean);
-  let existingRows = [];
-  if (hashes.length > 0) {
+  let allRows = [];
+  if (hashes.length > 0 && userId) {
     const { data } = await supabase
       .from('template_media_index')
-      .select('content_sha256, storage_path, public_url')
+      .select('content_sha256, storage_path, mega_node_handle, public_url, file_name, version')
+      .eq('user_id', userId)
       .eq('template_id', templateId)
-      .in('content_sha256', hashes);
-    existingRows = data || [];
+      .eq('storage_provider', 'mega');
+    allRows = data || [];
   }
 
-  const existingMap = new Map(existingRows.map((r) => [r.content_sha256, r]));
+  const byHash = new Map(allRows.map((r) => [r.content_sha256, r]));
+  const byName = new Map();
+  for (const r of allRows) {
+    const k = (r.file_name || '').toLowerCase();
+    if (!k) continue;
+    const prev = byName.get(k);
+    if (!prev || Number(r.version || 1) >= Number(prev.version || 1)) {
+      byName.set(k, r);
+    }
+  }
+
   const existing = [];
   const to_upload = [];
+  const defaultEndpoint = `${(supabaseUrl || '').replace(/\/$/, '')}/functions/v1/mega-storage`;
 
   for (const item of planItems) {
-    const matched = existingMap.get(item.content_sha256);
+    const matched = byHash.get(item.content_sha256);
     if (matched) {
-      const public_url =
-        matched.public_url ||
-        supabase.storage.from(BUCKET_NAME).getPublicUrl(matched.storage_path).data.publicUrl;
-      existing.push({ ...item, storage_path: matched.storage_path, public_url });
+      existing.push({
+        ...item,
+        action: 'reused',
+        storage_provider: 'mega',
+        storage_path: matched.storage_path,
+        mega_node_handle: matched.mega_node_handle,
+        public_url: matched.public_url,
+        version: Number(matched.version || 1),
+      });
     } else {
+      const sameName = byName.get((item.file_name || '').toLowerCase());
+      const isReplacement = Boolean(
+        sameName && sameName.content_sha256 !== item.content_sha256
+      );
       const safeName = (item.file_name || 'media').replace(/[^a-zA-Z0-9._-]/g, '_');
-      const storage_path = `${templateId}/${item.content_sha256.slice(0, 16)}-${safeName}`;
-      const { data: pubData } = supabase.storage.from(BUCKET_NAME).getPublicUrl(storage_path);
+      const storage_path = `AP-FBD/users/${userId}/templates/${templateId}/${item.content_sha256.slice(
+        0,
+        16
+      )}-${safeName}`;
       to_upload.push({
         ...item,
+        action: isReplacement ? 'replace' : 'new',
+        is_replacement: isReplacement,
+        next_version: isReplacement ? Number(sameName?.version || 1) + 1 : 1,
+        storage_provider: 'mega',
         storage_path,
-        signed_upload_url: null,
-        public_url: pubData.publicUrl,
+        upload_endpoint: defaultEndpoint,
       });
     }
   }
 
-  return { template_id: templateId, bucket: BUCKET_NAME, existing, to_upload };
+  return {
+    user_id: userId,
+    template_id: templateId,
+    storage_provider: 'mega',
+    existing,
+    to_upload,
+  };
 }
 
 export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify }) {
-  const [jobs, setJobs] = useState(loadPersistedJobs);
-  const [drawerOpen, setDrawerOpen] = useState(() => loadPersistedJobs().length > 0);
+  const { user, session } = useAuth();
+  const userId = user?.id || null;
+  const accessToken = session?.access_token || null;
+
+  const [jobs, setJobs] = useState(() => loadPersistedJobs(userId));
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerMinimized, setDrawerMinimized] = useState(false);
 
   const fileMapRef = useRef(new Map());
   const abortMapRef = useRef(new Map());
   const templateSnapRef = useRef(new Map());
   const callbackRef = useRef(new Map());
+  const prevUserIdRef = useRef(userId);
 
+  // Immediately abort active uploads and clear RAM/state caches when user logs out or switches
   useEffect(() => {
+    if (prevUserIdRef.current === userId) return;
+    prevUserIdRef.current = userId;
+
+    for (const controller of abortMapRef.current.values()) {
+      try {
+        controller.abort();
+      } catch {
+        // ignore
+      }
+    }
+    abortMapRef.current.clear();
+    fileMapRef.current.clear();
+    templateSnapRef.current.clear();
+    callbackRef.current.clear();
+
+    const restored = loadPersistedJobs(userId);
+    setJobs(restored);
+    setDrawerOpen(restored.some((j) => j.items.some((it) => it.status === 'interrupted' || it.status === 'failed')));
+  }, [userId]);
+
+  // Persist ONLY small metadata (never raw binary or base64 dataURLs) under user-prefixed key
+  useEffect(() => {
+    const key = getUploadStorageKey(userId);
+    if (!key) return;
     try {
-      localStorage.setItem(UPLOAD_STORAGE_KEY, JSON.stringify(jobs.slice(0, 20)));
+      const sanitized = jobs.slice(0, 20).map((job) => ({
+        ...job,
+        items: (job.items || []).map(({ dataUrlBackup: _drop, ...meta }) => meta),
+      }));
+      localStorage.setItem(key, JSON.stringify(sanitized));
     } catch {
       // ignore quota errors
     }
-  }, [jobs]);
+  }, [jobs, userId]);
 
   const hasActiveUploads = jobs.some((j) =>
     j.items.some((it) => it.status === 'uploading' || it.status === 'queued')
@@ -219,7 +301,7 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
     if (!hasActiveUploads) return;
     const handleBeforeUnload = (e) => {
       e.preventDefault();
-      e.returnValue = 'กำลังอัปโหลดไฟล์สื่ออยู่ หากปิดหน้าต่างอาจทำให้งานค้าง';
+      e.returnValue = 'กำลังอัปโหลดไฟล์สื่อขึ้น MEGA อยู่ หากปิดหน้าต่างอาจทำให้งานค้าง';
       return e.returnValue;
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
@@ -258,7 +340,9 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
               name: m.name,
               type: m.type,
               url: resolved.public_url,
+              storage_provider: 'mega',
               storage_path: resolved.storage_path,
+              mega_node_handle: resolved.mega_node_handle || '',
               content_sha256: resolved.content_sha256,
               order: m.order ?? 0,
             };
@@ -290,67 +374,55 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
       });
 
       try {
-        let fileToUpload = fileMapRef.current.get(item.id);
-        if (!fileToUpload && item.dataUrlBackup) {
-          fileToUpload = await dataUrlToFile(item.dataUrlBackup, item.fileName);
-        }
+        const fileToUpload = fileMapRef.current.get(item.id);
         if (!fileToUpload) {
           throw new Error('ไม่พบไฟล์ต้นฉบับในหน่วยความจำ — กรุณากดเลือกไฟล์ใหม่เพื่อ Retry');
         }
 
         const sha256 = item.contentSha256 || (await computeFileSha256(fileToUpload));
-        const safeName = (item.fileName || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
-        const storagePath =
-          item.storagePath || `${templateId}/${sha256.slice(0, 16)}-${safeName}`;
-
-        const publicUrl = await uploadFileWithProgress({
+        const res = await uploadFileToMegaWithProgress({
           file: fileToUpload,
-          storagePath,
-          signedUploadUrl: item.signedUploadUrl,
+          templateId,
+          contentSha256: sha256,
+          sortOrder: item.order ?? 0,
+          mediaType: item.fileType || 'image',
+          accessToken,
+          uploadEndpoint: item.uploadEndpoint,
           signal: controller.signal,
           onProgress: (pct) => {
             updateJobItem(jobId, item.id, { progress: pct });
           },
         });
 
-        // Upsert into template_media_index
-        if (isSupabaseConfigured && supabase) {
-          const { error: idxError } = await supabase.from('template_media_index').upsert(
-            {
-              template_id: templateId,
-              content_sha256: sha256,
-              storage_path: storagePath,
-              public_url: publicUrl,
-              file_name: item.fileName,
-              media_type: item.fileType || 'image',
-              file_size: fileToUpload.size || 0,
-              sort_order: item.order ?? 0,
-            },
-            { onConflict: 'template_id,content_sha256' }
-          );
-          if (idxError) {
-            throw new Error(`Index upsert failed: ${idxError.message}`);
-          }
-        }
-
         const resolved = {
-          public_url: publicUrl,
-          storage_path: storagePath,
+          public_url: res.public_url,
+          storage_path: res.storage_path,
+          mega_node_handle: res.mega_node_handle || '',
           content_sha256: sha256,
+          version: Number(res.version || 1),
         };
         resolvedItemsById.set(item.id, resolved);
 
+        const nextStatus = res.reused
+          ? 'deduped'
+          : res.action === 'replaced' || item.isReplacement
+            ? 'replaced'
+            : 'success';
+
         updateJobItem(jobId, item.id, {
-          status: 'success',
+          status: nextStatus,
           progress: 100,
-          url: publicUrl,
-          storagePath,
+          url: res.public_url,
+          storagePath: res.storage_path,
+          megaNodeHandle: res.mega_node_handle || '',
           contentSha256: sha256,
+          version: Number(res.version || 1),
           error: '',
         });
 
+        // Release binary File object from RAM immediately after upload finishes
         fileMapRef.current.delete(item.id);
-        return true;
+        return nextStatus;
       } catch (err) {
         if (err.name === 'AbortError') {
           updateJobItem(jobId, item.id, {
@@ -361,18 +433,22 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
         }
         updateJobItem(jobId, item.id, {
           status: 'failed',
-          error: err.message || 'อัปโหลดล้มเหลว',
+          error: err.message || 'อัปโหลดขึ้น MEGA ล้มเหลว',
         });
         return false;
       } finally {
         abortMapRef.current.delete(item.id);
       }
     },
-    [updateJobItem]
+    [accessToken, updateJobItem]
   );
 
   const enqueueTemplateSaveWithUploads = useCallback(
     async ({ template, onTemplateSynced }) => {
+      if (!userId || !accessToken) {
+        throw new Error('UNAUTHORIZED: กรุณาเข้าสู่ระบบก่อนบันทึกเทมเพลต');
+      }
+
       const targetId = template.id || crypto.randomUUID();
       const baseTemplate = { ...template, id: targetId };
 
@@ -383,19 +459,23 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
         (m) => !/^https?:\/\//i.test(m.url || '')
       );
 
-      // Save text/metadata + already-remote media first so template_id exists for FK
+      // Save text/metadata + already-uploaded remote media first so template_id exists for FK
       const initialSaved = await onSaveTemplateRecord({
         ...baseTemplate,
         media: existingRemoteMedia,
       });
 
+      // Keep temporary blob previews visible with `uploading: true` while uploads are in flight
+      const visiblePendingMedia = (baseTemplate.media || []).map((m) =>
+        !/^https?:\/\//i.test(m.url || '') ? { ...m, uploading: true } : m
+      );
       templateSnapRef.current.set(initialSaved.id, {
         ...initialSaved,
-        media: baseTemplate.media || [],
+        media: visiblePendingMedia,
       });
       if (onTemplateSynced) {
         callbackRef.current.set(initialSaved.id, onTemplateSynced);
-        onTemplateSynced(initialSaved);
+        onTemplateSynced({ ...initialSaved, media: visiblePendingMedia });
       }
 
       if (pendingMedia.length === 0) {
@@ -410,11 +490,7 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
       // 1. Compute SHA-256 for every pending file
       const planItems = [];
       for (const m of pendingMedia) {
-        let file = fileMapRef.current.get(m.id);
-        if (!file && m.url?.startsWith('data:')) {
-          file = await dataUrlToFile(m.url, m.name);
-          fileMapRef.current.set(m.id, file);
-        }
+        const file = fileMapRef.current.get(m.id);
         const sha256 = file ? await computeFileSha256(file) : m.id;
         planItems.push({
           id: m.id,
@@ -426,8 +502,9 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
         });
       }
 
-      // 2. Call template-media-plan to split into `existing` vs `to_upload`
+      // 2. Call template-media-plan strictly scoped to current user_id + template_id
       const plan = await planTemplateMedia({
+        userId,
         templateId: initialSaved.id,
         planItems,
       });
@@ -442,6 +519,7 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
           resolvedItemsById.set(m.id, {
             public_url: hit.public_url,
             storage_path: hit.storage_path,
+            mega_node_handle: hit.mega_node_handle || '',
             content_sha256: hit.content_sha256,
           });
           fileMapRef.current.delete(m.id);
@@ -454,6 +532,7 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
             progress: 100,
             url: hit.public_url,
             storagePath: hit.storage_path,
+            megaNodeHandle: hit.mega_node_handle || '',
             contentSha256: hit.content_sha256,
             error: '',
           };
@@ -469,10 +548,11 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
           progress: 0,
           url: '',
           storagePath: planned?.storage_path || '',
-          signedUploadUrl: planned?.signed_upload_url || null,
+          uploadEndpoint: planned?.upload_endpoint || '',
           contentSha256: planned?.content_sha256 || '',
+          isReplacement: Boolean(planned?.is_replacement),
+          version: Number(planned?.next_version || 1),
           error: '',
-          dataUrlBackup: m.url?.startsWith('data:') ? m.url : null,
         };
       });
 
@@ -481,6 +561,7 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
         id: jobId,
         templateId: initialSaved.id,
         templateTitle: initialSaved.title,
+        storageProvider: 'mega',
         createdAt: new Date().toISOString(),
         items: jobItems,
       };
@@ -489,45 +570,55 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
       setDrawerOpen(true);
       setDrawerMinimized(false);
 
-      // 3. Upload ONLY `to_upload` items
+      // 3. Upload ONLY `to_upload` items to MEGA under AP-FBD/users/<user_id>/templates/<template_id>/
       let uploadedCount = 0;
-      let failCount = 0;
+      let replacedCount = 0;
+      let reusedCount = plan.existing.length;
+      const failedItems = [];
       for (const item of jobItems) {
         if (item.status === 'deduped') continue;
-        const ok = await processSingleUploadItem(
+        const outcome = await processSingleUploadItem(
           jobId,
           initialSaved.id,
           item,
           resolvedItemsById
         );
-        if (ok) uploadedCount++;
-        else failCount++;
+        if (outcome === 'success') uploadedCount++;
+        else if (outcome === 'replaced') replacedCount++;
+        else if (outcome === 'deduped') reusedCount++;
+        else {
+          failedItems.push({
+            id: item.id,
+            name: item.fileName,
+            type: item.fileType,
+            error: item.error || 'upload_failed',
+          });
+        }
       }
 
       // 4. Combine `existing` + newly uploaded items in sort_order and update templates.media
+      // Failed items are excluded from persisted media, and returned separately for the summary banner
       const finalSaved = await mergeAndSaveTemplateMedia(initialSaved.id, resolvedItemsById);
+      const failCount = failedItems.length;
 
-      const dedupCount = plan.existing.length;
+      const summaryMsg = `ใหม่ ${uploadedCount} / ใช้ซ้ำ ${reusedCount} / อัปเดตทับ ${replacedCount}`;
       if (failCount === 0) {
         onNotify?.({
           type: 'success',
-          title: 'บันทึกเทมเพลตและสื่อสำเร็จ',
-          message:
-            dedupCount > 0
-              ? `อัปโหลดใหม่ ${uploadedCount} ไฟล์, ใช้ไฟล์เดิมจาก Index ${dedupCount} ไฟล์`
-              : `อัปโหลดครบ ${uploadedCount} ไฟล์`,
+          title: 'อัปโหลดขึ้น MEGA และบันทึกเทมเพลตสำเร็จ',
+          message: summaryMsg,
         });
       } else {
         onNotify?.({
           type: 'warning',
-          title: `อัปโหลดเสร็จบางส่วน (${uploadedCount}/${plan.to_upload.length})`,
-          message: `มี ${failCount} ไฟล์ที่ไม่สำเร็จ — กด Retry ใน Upload Drawer ได้เลย`,
+          title: `อัปโหลดเสร็จบางส่วน (ล้มเหลว ${failCount} ไฟล์)`,
+          message: `${summaryMsg} — กด Retry ใน Upload Drawer ได้เลย`,
         });
       }
 
-      return finalSaved || initialSaved;
+      return { ...(finalSaved || initialSaved), failedMediaItems: failedItems };
     },
-    [onSaveTemplateRecord, onNotify, processSingleUploadItem, mergeAndSaveTemplateMedia]
+    [userId, accessToken, onSaveTemplateRecord, onNotify, processSingleUploadItem, mergeAndSaveTemplateMedia]
   );
 
   const cancelItemUpload = useCallback(
@@ -578,10 +669,14 @@ export function UploadManagerProvider({ children, onSaveTemplateRecord, onNotify
 
       const resolvedItemsById = new Map();
       for (const it of job.items) {
-        if ((it.status === 'success' || it.status === 'deduped') && it.url) {
+        if (
+          (it.status === 'success' || it.status === 'deduped' || it.status === 'replaced') &&
+          it.url
+        ) {
           resolvedItemsById.set(it.id, {
             public_url: it.url,
             storage_path: it.storagePath,
+            mega_node_handle: it.megaNodeHandle || '',
             content_sha256: it.contentSha256,
           });
         }

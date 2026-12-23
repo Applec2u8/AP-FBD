@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AP-FBD Side Panel</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <header class="sp-header">
+      <div class="sp-brand">
+        <img src="icons/icon32.png" alt="AP-FBD" class="sp-logo" />
+        <span class="sp-title">AP-FBD</span>
+      </div>
+
+      <div class="sp-env-group" role="group" aria-label="Environment">
+        <button id="btn-prod" type="button" class="sp-env-btn" title="Production (Cloudflare Pages)">
+          Prod
+        </button>
+        <button id="btn-dev" type="button" class="sp-env-btn" title="Development (http://localhost:5173)">
+          Dev
+        </button>
+      </div>
+
+      <div class="sp-actions">
+        <button id="btn-config" type="button" class="sp-icon-btn" title="ตั้งค่า URL Production">
+          &#9881;
+        </button>
+        <button id="btn-reload" type="button" class="sp-icon-btn" title="รีโหลดหน้าเว็บ">
+          &#8635;
+        </button>
+        <button id="btn-split" type="button" class="sp-split-btn" title="เปิดหน้าต่างแยกข้างจอ">
+          แยกจอ
+        </button>
+      </div>
+    </header>
+
+    <div id="config-bar" class="sp-config hidden">
+      <label for="prod-url-input" class="sp-config-label">Production URL (Cloudflare Pages)</label>
+      <div class="sp-config-row">
+        <input
+          id="prod-url-input"
+          type="url"
+          placeholder="https://ap-fbd.pages.dev"
+          class="sp-config-input"
+        />
+        <button id="btn-save-url" type="button" class="sp-save-btn">บันทึก</button>
+      </div>
+    </div>
+
+    <div id="fallback-banner" class="sp-fallback hidden">
+      <div class="sp-fallback-card">
+        <h3>ไม่สามารถฝังหน้าเว็บใน Side Panel ได้</h3>
+        <p id="fallback-url" class="sp-fallback-url"></p>
+        <p class="sp-fallback-desc">
+          เบราว์เซอร์หรือ Hosting อาจบล็อกการฝัง (X-Frame-Options / CSP) หรือเซิร์ฟเวอร์ยังไม่เปิดทำงาน
+          คุณสามารถเปิด AP-FBD แบบหน้าต่างแยกข้างจอเพื่อใช้งานแบ่งครึ่งกับ Facebook ได้ทันที
+        </p>
+        <div class="sp-fallback-actions">
+          <button id="btn-fallback-split" type="button" class="sp-primary-btn">
+            เปิดหน้าต่างแยกข้างจอ
+          </button>
+          <button id="btn-fallback-tab" type="button" class="sp-secondary-btn">
+            เปิดในแท็บใหม่
+          </button>
+          <button id="btn-fallback-retry" type="button" class="sp-secondary-btn">
+            ลองโหลดอีกครั้ง
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <main class="sp-main">
+      <div id="loading-bar" class="sp-loading">
+        <div class="sp-spinner"></div>
+        <span id="loading-text">กำลังโหลด AP-FBD...</span>
+      </div>
+      <iframe
+        id="app-frame"
+        title="AP-FBD Web Dashboard"
+        allow="clipboard-read; clipboard-write"
+        sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+      ></iframe>
+    </main>
+
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

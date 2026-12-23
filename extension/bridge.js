@@ -42,15 +42,71 @@ if (!window.__AP_FBO_BRIDGE_READY__) {
     if (event.data.type === 'AP_FBO_PING') {
       replyPong();
     } else if (event.data.type === 'AP_FBO_START_QUEUE') {
-      chrome.runtime.sendMessage({
-        type: 'START_QUEUE',
-        payload: event.data.payload,
-      });
+      const runId = event.data.payload?.runId;
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: 'START_QUEUE',
+            payload: event.data.payload,
+          },
+          () => {
+            if (chrome.runtime.lastError) {
+              window.postMessage(
+                {
+                  source: 'AP_FBO_EXTENSION',
+                  type: 'AP_FBO_JOB_UPDATE',
+                  payload: {
+                    runId,
+                    runStatus: 'failed',
+                    errorNote: `extension_bridge_error: ${chrome.runtime.lastError.message}`,
+                  },
+                },
+                '*'
+              );
+            }
+          }
+        );
+      } catch (err) {
+        window.postMessage(
+          {
+            source: 'AP_FBO_EXTENSION',
+            type: 'AP_FBO_JOB_UPDATE',
+            payload: {
+              runId,
+              runStatus: 'failed',
+              errorNote: `extension_bridge_error: ${err?.message || String(err)}`,
+            },
+          },
+          '*'
+        );
+      }
     } else if (event.data.type === 'AP_FBO_CONTROL') {
-      chrome.runtime.sendMessage({
-        type: 'CONTROL_QUEUE',
-        payload: event.data.payload,
-      });
+      try {
+        chrome.runtime.sendMessage({
+          type: 'CONTROL_QUEUE',
+          payload: event.data.payload,
+        });
+      } catch {
+        // ignore
+      }
+    } else if (event.data.type === 'AP_FBO_SYNC_GROUP_NAMES') {
+      try {
+        chrome.runtime.sendMessage({
+          type: 'SYNC_GROUP_NAMES',
+          payload: event.data.payload,
+        });
+      } catch {
+        // ignore
+      }
+    } else if (event.data.type === 'AP_FBO_LOCAL_MEDIA_CHUNK') {
+      try {
+        chrome.runtime.sendMessage({
+          type: 'LOCAL_MEDIA_CHUNK',
+          payload: event.data.payload,
+        });
+      } catch {
+        // ignore
+      }
     }
   });
 
@@ -60,6 +116,24 @@ if (!window.__AP_FBO_BRIDGE_READY__) {
         {
           source: 'AP_FBO_EXTENSION',
           type: 'AP_FBO_JOB_UPDATE',
+          payload: message.payload,
+        },
+        '*'
+      );
+    } else if (message?.type === 'REQUEST_LOCAL_MEDIA') {
+      window.postMessage(
+        {
+          source: 'AP_FBO_EXTENSION',
+          type: 'AP_FBO_REQUEST_LOCAL_MEDIA',
+          payload: message.payload,
+        },
+        '*'
+      );
+    } else if (message?.type === 'GROUP_NAME_UPDATE') {
+      window.postMessage(
+        {
+          source: 'AP_FBO_EXTENSION',
+          type: 'AP_FBO_GROUP_NAME_UPDATE',
           payload: message.payload,
         },
         '*'

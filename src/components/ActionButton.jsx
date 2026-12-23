@@ -23,7 +23,9 @@ export default function ActionButton({
       {...rest}
     >
       {loading && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}
-      <span>{loading && progressText ? progressText : children}</span>
+      <span className="inline-flex items-center justify-center gap-1 whitespace-nowrap">
+        {loading && progressText ? progressText : children}
+      </span>
     </button>
   );
 }

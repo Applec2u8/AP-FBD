@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../contexts/I18nContext';
 
-const EXTENSION_PATH = 'd:\\Dev\\clone\\AP-FBD\\extension';
+const EXTENSION_PATH = '"C:\\Users\\user\\Downloads\\extension';
 const CHROME_EXTENSIONS_URL = 'chrome://extensions';
 
 export default function ExtensionModal({
@@ -27,6 +27,7 @@ export default function ExtensionModal({
   customExtensionId,
   onChangeCustomExtensionId,
   onPing,
+  locked = false,
 }) {
   const { t } = useI18n();
   const [copiedPath, setCopiedPath] = useState(false);
@@ -83,8 +84,13 @@ export default function ExtensionModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1e21]/60 p-4 backdrop-blur-xs">
-      <div className="relative w-full max-w-xl overflow-hidden rounded-[28px] border border-[#dadde1] bg-white shadow-2xl">
+    <div
+      onClick={(e) => {
+        if (!locked && e.target === e.currentTarget) onClose();
+      }}
+      className="animate-backdrop-fade fixed inset-0 z-[85] flex items-center justify-center bg-[#1c1e21]/60 p-3 backdrop-blur-xs sm:p-4"
+    >
+      <div className="relative flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-[22px] border border-[#dadde1] bg-white shadow-2xl sm:rounded-[28px]">
         {/* Top Facebook Blue Header */}
         <div className="flex items-center justify-between bg-[#1877f2] px-6 py-5 text-white">
           <div className="flex items-center gap-3">
@@ -106,23 +112,25 @@ export default function ExtensionModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-full p-2 text-white/80 transition hover:bg-white/15 hover:text-white"
+            disabled={locked}
+            onClick={() => {
+              if (!locked) onClose();
+            }}
+            className="rounded-full p-2 text-white/80 transition hover:bg-white/15 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="space-y-5 p-6">
+        <div className="space-y-5 overflow-y-auto p-4 sm:p-6">
           {/* Connection Status + Live Polling Indicator */}
           <div
-            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 transition-colors ${
-              connected
-                ? 'border-[#31a24c]/30 bg-[#31a24c]/10'
-                : isPolling
-                  ? 'border-[#1877f2]/40 bg-[#e7f3ff]/70'
-                  : 'border-[#dadde1] bg-[#f0f2f5]'
-            }`}
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 transition-colors ${connected
+              ? 'border-[#31a24c]/30 bg-[#31a24c]/10'
+              : isPolling
+                ? 'border-[#1877f2]/40 bg-[#e7f3ff]/70'
+                : 'border-[#dadde1] bg-[#f0f2f5]'
+              }`}
           >
             <div className="flex items-center gap-3">
               {connected ? (
@@ -273,12 +281,15 @@ export default function ExtensionModal({
 
           <div className="flex items-center justify-between pt-1">
             <span className="text-[11px] text-[#65676b]">
-              {t('extensionModal.footerHint')}
+              {locked ? t('campaigns.videoGuardLocked') : t('extensionModal.footerHint')}
             </span>
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-full bg-[#1877f2] px-5 py-2 text-sm font-semibold text-white transition hover:bg-[#166fe5]"
+              disabled={locked}
+              onClick={() => {
+                if (!locked) onClose();
+              }}
+              className="rounded-full bg-[#1877f2] px-5 py-2 text-sm font-semibold text-white transition hover:bg-[#166fe5] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {t('extensionModal.closeBtn')}
             </button>

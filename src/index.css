@@ -116,3 +116,49 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #8d949e;
 }
+
+/* Mobile bottom sheet slide-up & backdrop fade animations */
+@keyframes ap-sheet-up {
+  from {
+    transform: translate3d(0, 100%, 0);
+    opacity: 0.85;
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes ap-backdrop-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-sheet-up {
+  animation: ap-sheet-up 0.34s cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-backdrop-fade {
+  animation: ap-backdrop-fade 0.24s ease-out both;
+}
+
+/* Smooth fade/slide transition for Auth modal tab switch */
+@keyframes ap-auth-fade-slide {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-auth-swap {
+  animation: ap-auth-fade-slide 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}

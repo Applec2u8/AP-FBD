@@ -1,10 +1,8 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+import {
+  corsHeaders,
+  authenticateRequest,
+  verifyUserOwnershipPath,
+} from '../_shared/mega.ts';
 
 interface PlanRequestItem {
   id: string;
@@ -15,15 +13,17 @@ interface PlanRequestItem {
   content_sha256: string;
 }
 
+const PROVIDER = 'mega';
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
 
   try {
-    const { template_id, bucket = 'template-media', items = [] } = (await req.json()) as {
+    const { user, supabaseAdmin, supabaseUrl } = await authenticateRequest(req);
+    const { template_id, items = [] } = (await req.json()) as {
       template_id: string;
-      bucket?: string;
       items: PlanRequestItem[];
     };
 
@@ -34,87 +34,99 @@ Deno.serve(async (req) => {
       });
     }
 
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const supabase = createClient(supabaseUrl, serviceRoleKey);
+    const rootFolderName = (Deno.env.get('MEGA_ROOT_FOLDER') || 'AP-FBD').trim() || 'AP-FBD';
 
-    const hashes = items.map((i) => i.content_sha256).filter(Boolean);
-    let existingRows: Array<{
-      content_sha256: string;
-      storage_path: string;
-      public_url: string;
-    }> = [];
+    // Load all index entries for THIS user_id + template_id + provider='mega'
+    const { data: allRows, error } = await supabaseAdmin
+      .from('template_media_index')
+      .select('id, content_sha256, storage_path, mega_node_handle, public_url, file_name, version, updated_at')
+      .eq('user_id', user.id)
+      .eq('template_id', template_id)
+      .eq('storage_provider', PROVIDER);
 
-    if (hashes.length > 0) {
-      const { data, error } = await supabase
-        .from('template_media_index')
-        .select('content_sha256, storage_path, public_url')
-        .eq('template_id', template_id)
-        .in('content_sha256', hashes);
-
-      if (error) {
-        return new Response(JSON.stringify({ error: error.message }), {
-          status: 500,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
-      existingRows = data || [];
+    if (error) {
+      return new Response(JSON.stringify({ error: error.message }), {
+        status: 500,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
     }
 
-    const existingMap = new Map(existingRows.map((r) => [r.content_sha256, r]));
+    const rows = allRows || [];
+    const byHash = new Map(rows.map((r) => [r.content_sha256, r]));
+    const byFileName = new Map<string, typeof rows[number]>();
+    for (const r of rows) {
+      const key = (r.file_name || '').toLowerCase();
+      if (!key) continue;
+      const prev = byFileName.get(key);
+      if (!prev || Number(r.version || 1) >= Number(prev.version || 1)) {
+        byFileName.set(key, r);
+      }
+    }
+
     const existing: Array<Record<string, unknown>> = [];
     const to_upload: Array<Record<string, unknown>> = [];
+    const uploadEndpoint = `${supabaseUrl.replace(/\/$/, '')}/functions/v1/mega-storage`;
 
     for (const item of items) {
-      const matched = existingMap.get(item.content_sha256);
-      if (matched) {
-        const publicUrl =
-          matched.public_url ||
-          supabase.storage.from(bucket).getPublicUrl(matched.storage_path).data.publicUrl;
-
+      const matchedHash = byHash.get(item.content_sha256);
+      if (matchedHash && verifyUserOwnershipPath(matchedHash.storage_path, user.id)) {
+        // Case 2: Exact same SHA-256 -> reuse existing MEGA node
         existing.push({
           ...item,
-          storage_path: matched.storage_path,
-          public_url: publicUrl,
+          action: 'reused',
+          storage_provider: PROVIDER,
+          storage_path: matchedHash.storage_path,
+          mega_node_handle: matchedHash.mega_node_handle,
+          public_url: matchedHash.public_url,
+          version: Number(matchedHash.version || 1),
         });
-      } else {
-        const safeName = (item.file_name || 'media').replace(/[^a-zA-Z0-9._-]/g, '_');
-        const storage_path = `${template_id}/${item.content_sha256.slice(0, 16)}-${safeName}`;
-
-        const { data: signedData, error: signErr } = await supabase.storage
-          .from(bucket)
-          .createSignedUploadUrl(storage_path, { upsert: true });
-
-        if (signErr) {
-          return new Response(JSON.stringify({ error: signErr.message }), {
-            status: 500,
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          });
-        }
-
-        const { data: pubData } = supabase.storage.from(bucket).getPublicUrl(storage_path);
-
-        to_upload.push({
-          ...item,
-          storage_path,
-          signed_upload_url: signedData.signedUrl,
-          token: signedData.token,
-          public_url: pubData.publicUrl,
-        });
+        continue;
       }
+
+      // Case 3 vs Case 1: Check if same filename exists with a DIFFERENT hash
+      const sameNameRow = byFileName.get((item.file_name || '').toLowerCase());
+      const isReplacement = Boolean(
+        sameNameRow && sameNameRow.content_sha256 !== item.content_sha256
+      );
+      const nextVersion = isReplacement ? Number(sameNameRow?.version || 1) + 1 : 1;
+
+      const safeName = (item.file_name || 'media').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const storage_path = `${rootFolderName}/users/${user.id}/templates/${template_id}/${item.content_sha256.slice(
+        0,
+        16
+      )}-${safeName}`;
+
+      to_upload.push({
+        ...item,
+        action: isReplacement ? 'replace' : 'new',
+        is_replacement: isReplacement,
+        previous_sha256: isReplacement ? sameNameRow?.content_sha256 : null,
+        next_version: nextVersion,
+        storage_provider: PROVIDER,
+        storage_path,
+        upload_endpoint: uploadEndpoint,
+      });
     }
 
-    return new Response(JSON.stringify({ template_id, bucket, existing, to_upload }), {
-      status: 200,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
-  } catch (err) {
     return new Response(
-      JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+      JSON.stringify({
+        user_id: user.id,
+        template_id,
+        storage_provider: PROVIDER,
+        existing,
+        to_upload,
+      }),
       {
-        status: 500,
+        status: 200,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       }
     );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const status = msg.startsWith('UNAUTHORIZED') ? 401 : 500;
+    return new Response(JSON.stringify({ error: msg }), {
+      status,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
   }
 });

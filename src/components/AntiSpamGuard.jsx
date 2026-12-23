@@ -7,9 +7,15 @@ import {
   ChevronUp,
   Info,
   AlertTriangle,
+  RotateCcw,
 } from 'lucide-react';
 import { ACCOUNT_TIER_LIMITS, evaluateAntiSpamRisk } from '../utils/templateEngine';
 import { useI18n } from '../contexts/I18nContext';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  saveAntiSpamDefaults,
+  resetAntiSpamDefaults,
+} from '../utils/antiSpamPrefs';
 
 export default function AntiSpamGuard({
   config,
@@ -17,7 +23,10 @@ export default function AntiSpamGuard({
   contentForCheck,
 }) {
   const { t } = useI18n();
+  const { user } = useAuth();
+  const userId = user?.id || null;
   const [expanded, setExpanded] = useState(false);
+  const [restoredNotice, setRestoredNotice] = useState(false);
   const { level, warnings } = evaluateAntiSpamRisk(config, contentForCheck);
 
   const badgeConfig = {
@@ -43,12 +52,43 @@ export default function AntiSpamGuard({
 
   const BadgeIcon = badgeConfig.icon;
 
+  const updateDelayMin = (rawVal) => {
+    const parsed = Math.round(Number(rawVal));
+    const clampedMin = !Number.isFinite(parsed) || parsed < 5 ? 5 : Math.min(600, parsed);
+    const nextConfig = {
+      ...config,
+      minDelaySec: clampedMin,
+      maxDelaySec: clampedMin * 2,
+      acknowledgeHighRisk: false,
+    };
+    saveAntiSpamDefaults(userId, nextConfig);
+    setRestoredNotice(false);
+    onChange(nextConfig);
+  };
+
+  const displayMinDelay = Math.max(5, Math.round(Number(config.minDelaySec ?? 5)) || 5);
+  const displayMaxDelay = displayMinDelay * 2;
+
   const updateField = (field, value) => {
-    onChange({
+    if (field === 'minDelaySec') {
+      updateDelayMin(value);
+      return;
+    }
+    const nextConfig = {
       ...config,
       [field]: value,
       ...(field !== 'acknowledgeHighRisk' ? { acknowledgeHighRisk: false } : {}),
-    });
+    };
+    saveAntiSpamDefaults(userId, nextConfig);
+    setRestoredNotice(false);
+    onChange(nextConfig);
+  };
+
+  const handleRestoreDefaults = () => {
+    const defaults = resetAntiSpamDefaults(userId);
+    onChange(defaults);
+    setRestoredNotice(true);
+    setTimeout(() => setRestoredNotice(false), 2500);
   };
 
   return (
@@ -80,7 +120,7 @@ export default function AntiSpamGuard({
           </div>
         </label>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${badgeConfig.bg}`}
           >
@@ -88,6 +128,16 @@ export default function AntiSpamGuard({
             <BadgeIcon className="h-3.5 w-3.5" />
             <span>{badgeConfig.label}</span>
           </span>
+
+          <button
+            type="button"
+            onClick={handleRestoreDefaults}
+            title={t('antispam.restoreTooltip')}
+            className="inline-flex items-center gap-1 rounded-full border border-[#dadde1] bg-white px-3 py-1 text-xs font-medium text-[#65676b] transition hover:border-[#1877f2]/40 hover:bg-[#e7f3ff] hover:text-[#1877f2]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>{restoredNotice ? t('antispam.restoredMsg') : t('antispam.restoreBtn')}</span>
+          </button>
 
           <button
             type="button"
@@ -149,20 +199,22 @@ export default function AntiSpamGuard({
                   type="number"
                   min={5}
                   max={600}
-                  value={config.minDelaySec}
-                  onChange={(e) => updateField('minDelaySec', Number(e.target.value))}
+                  value={displayMinDelay}
+                  onChange={(e) => updateDelayMin(e.target.value)}
+                  onBlur={(e) => updateDelayMin(e.target.value)}
                   className="mt-1 w-full rounded-xl border border-[#dadde1] bg-white px-3 py-1.5 text-sm text-[#050505] outline-none focus:border-[#1877f2]"
                 />
               </div>
               <div>
-                <label className="text-[11px] text-[#65676b]">{t('antispam.maxS')}</label>
+                <label className="text-[11px] text-[#65676b]">
+                  {t('antispam.maxS')} (×2)
+                </label>
                 <input
                   type="number"
-                  min={10}
-                  max={900}
-                  value={config.maxDelaySec}
-                  onChange={(e) => updateField('maxDelaySec', Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-[#dadde1] bg-white px-3 py-1.5 text-sm text-[#050505] outline-none focus:border-[#1877f2]"
+                  readOnly
+                  value={displayMaxDelay}
+                  title="คำนวณอัตโนมัติ = Min × 2"
+                  className="mt-1 w-full cursor-not-allowed rounded-xl border border-[#dadde1] bg-[#f0f2f5] px-3 py-1.5 text-sm font-semibold text-[#65676b] outline-none"
                 />
               </div>
             </div>

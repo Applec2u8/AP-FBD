@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from 'react';
 
 const EXT_ID_STORAGE_KEY = 'ap_fbo_custom_extension_id';
 
-export function useExtensionBridge(onExtensionJobEvent) {
+export function useExtensionBridge(onExtensionJobEvent, onGroupNameEvent) {
   const [connected, setConnected] = useState(false);
   const [extensionVersion, setExtensionVersion] = useState(null);
   const [detectedExtensionId, setDetectedExtensionId] = useState(null);
@@ -53,7 +53,7 @@ export function useExtensionBridge(onExtensionJobEvent) {
 
   useEffect(() => {
     function handleMessage(event) {
-      if (event.source !== window) return;
+      if (event.source !== window && event.source !== window.parent) return;
       const data = event.data;
       if (!data || data.source !== 'AP_FBO_EXTENSION') return;
 
@@ -63,6 +63,8 @@ export function useExtensionBridge(onExtensionJobEvent) {
         if (data.extensionId) setDetectedExtensionId(data.extensionId);
       } else if (data.type === 'AP_FBO_JOB_UPDATE' && onExtensionJobEvent) {
         onExtensionJobEvent(data.payload);
+      } else if (data.type === 'AP_FBO_GROUP_NAME_UPDATE' && onGroupNameEvent) {
+        onGroupNameEvent(data.payload);
       }
     }
 
@@ -83,7 +85,7 @@ export function useExtensionBridge(onExtensionJobEvent) {
       window.removeEventListener('AP_FBO_PONG', handleCustomPong);
       clearInterval(interval);
     };
-  }, [pingExtension, onExtensionJobEvent]);
+  }, [pingExtension, onExtensionJobEvent, onGroupNameEvent]);
 
   const dispatchQueueToExtension = useCallback(
     (jobPayload) => {
@@ -110,12 +112,13 @@ export function useExtensionBridge(onExtensionJobEvent) {
   );
 
   const sendControlCommand = useCallback(
-    (command, runId) => {
+    (command, runId, extra = {}) => {
+      const payload = { command, runId, ...extra };
       window.postMessage(
         {
           source: 'AP_FBO_DASHBOARD',
           type: 'AP_FBO_CONTROL',
-          payload: { command, runId },
+          payload,
         },
         '*'
       );
@@ -123,7 +126,7 @@ export function useExtensionBridge(onExtensionJobEvent) {
         try {
           window.chrome.runtime.sendMessage(customExtensionId, {
             type: 'AP_FBO_CONTROL',
-            payload: { command, runId },
+            payload,
           });
         } catch {
           // ignore
@@ -132,6 +135,17 @@ export function useExtensionBridge(onExtensionJobEvent) {
     },
     [customExtensionId]
   );
+
+  const syncGroupNamesViaExtension = useCallback((items) => {
+    window.postMessage(
+      {
+        source: 'AP_FBO_DASHBOARD',
+        type: 'AP_FBO_SYNC_GROUP_NAMES',
+        payload: { items },
+      },
+      '*'
+    );
+  }, []);
 
   return {
     connected,
@@ -142,5 +156,6 @@ export function useExtensionBridge(onExtensionJobEvent) {
     pingExtension,
     dispatchQueueToExtension,
     sendControlCommand,
+    syncGroupNamesViaExtension,
   };
 }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Monitor,
@@ -12,29 +12,50 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { resolveTemplateText } from '../utils/templateEngine';
+import { getLocalMediaBlob } from '../utils/localMediaStore';
+import { useAuth } from '../contexts/AuthContext';
 import { useI18n } from '../contexts/I18nContext';
 
 function MediaTile({ item, overlayCount }) {
   const isVideo = item.type === 'video';
+  const [hasError, setHasError] = useState(false);
+
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#1c1e21]">
-      {isVideo ? (
+      {!item.url || String(item.url).startsWith('local://') || hasError ? (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[#242526] p-3 text-center text-white/75">
+          {isVideo && (
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10">
+              <Play className="h-4 w-4 fill-current" />
+            </div>
+          )}
+          <span className="max-w-full truncate text-[11px] font-medium">
+            {item.name || 'Media'}
+          </span>
+        </div>
+      ) : isVideo ? (
         <div className="relative flex h-full w-full items-center justify-center bg-[#1c1e21]">
-          <video src={item.url} className="h-full w-full object-cover opacity-85" muted />
-          <div className="absolute flex h-12 w-12 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-xs">
-            <Play className="h-5 w-5 fill-current" />
-          </div>
+          <video
+            src={item.url}
+            className="h-full w-full object-cover opacity-90"
+            muted
+            playsInline
+            preload="metadata"
+            controls
+            onError={() => setHasError(true)}
+          />
         </div>
       ) : (
         <img
           src={item.url}
           alt={item.name || 'media'}
           className="h-full w-full object-cover"
+          onError={() => setHasError(true)}
         />
       )}
 
       {overlayCount > 0 && (
-        <div className="absolute inset-0 flex items-center justify-center bg-black/55 text-2xl font-bold text-white">
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/55 text-2xl font-bold text-white">
           +{overlayCount}
         </div>
       )}
@@ -92,11 +113,52 @@ export default function PostPreviewModal({
   onClose,
   template,
   sampleGroupName = 'ตลาดไอโฟนมือสอง ประเทศไทย',
+  locked = false,
 }) {
   const { t } = useI18n();
+  const { user } = useAuth();
+  const userId = user?.id || null;
   const [viewport, setViewport] = useState('desktop'); // 'desktop' | 'mobile'
   const [expandedText, setExpandedText] = useState(false);
   const [seed, setSeed] = useState(0);
+  const [localUrls, setLocalUrls] = useState({});
+
+  useEffect(() => {
+    if (!isOpen || !template) return;
+    let cancelled = false;
+    const createdUrls = [];
+
+    (async () => {
+      const items = template.media || [];
+      const next = {};
+      for (const item of items) {
+        const url = String(item?.url || '');
+        const isLocalRef =
+          !url || url.startsWith('local://') || url.startsWith('blob:') || item?.source === 'local';
+        if (!isLocalRef) continue;
+        const blob = await getLocalMediaBlob(userId, item.id);
+        if (blob && !cancelled) {
+          const objUrl = URL.createObjectURL(blob);
+          createdUrls.push(objUrl);
+          next[item.id] = objUrl;
+        }
+      }
+      if (!cancelled) {
+        setLocalUrls(next);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      createdUrls.forEach((u) => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          // ignore
+        }
+      });
+    };
+  }, [isOpen, template, userId]);
 
   if (!isOpen || !template) return null;
 
@@ -105,10 +167,20 @@ export default function PostPreviewModal({
   const rendered = resolveTemplateText(template, sampleGroupName);
   const shouldTruncate = rendered.length > 220 && !expandedText;
   const displayText = shouldTruncate ? rendered.slice(0, 220).trimEnd() + '...' : rendered;
-  const sortedMedia = [...(template.media || [])].sort((a, b) => a.order - b.order);
+  const sortedMedia = [...(template.media || [])]
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    .map((m) => ({
+      ...m,
+      url: localUrls[m.id] || m.url,
+    }));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1c1e21]/65 p-4 backdrop-blur-xs">
+    <div
+      onClick={(e) => {
+        if (!locked && e.target === e.currentTarget) onClose();
+      }}
+      className="animate-backdrop-fade fixed inset-0 z-[95] flex items-center justify-center bg-[#1c1e21]/65 p-3 backdrop-blur-xs sm:p-4"
+    >
       <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-[28px] border border-[#dadde1] bg-[#f0f2f5] shadow-2xl">
         {/* Top Control Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#dadde1] bg-white px-5 py-3.5">
@@ -159,10 +231,18 @@ export default function PostPreviewModal({
               </button>
             </div>
 
+            {locked && (
+              <span className="rounded-full bg-[#7c3aed]/12 px-2.5 py-1 text-[10px] font-semibold text-[#5b21b6] ring-1 ring-[#7c3aed]/30">
+                {t('campaigns.videoGuardLocked')}
+              </span>
+            )}
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-full p-1.5 text-[#65676b] hover:bg-[#f0f2f5] hover:text-[#050505]"
+              disabled={locked}
+              onClick={() => {
+                if (!locked) onClose();
+              }}
+              className="rounded-full p-1.5 text-[#65676b] hover:bg-[#f0f2f5] hover:text-[#050505] disabled:cursor-not-allowed disabled:opacity-35"
             >
               <X className="h-5 w-5" />
             </button>

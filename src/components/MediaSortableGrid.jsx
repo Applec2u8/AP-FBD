@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   DndContext,
   closestCenter,
   KeyboardSensor,
-  PointerSensor,
+  MouseSensor,
+  TouchSensor,
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
@@ -23,26 +24,55 @@ import {
   Film,
   Image as ImageIcon,
   Star,
+  AlertTriangle,
+  RotateCw,
+  Loader2,
 } from 'lucide-react';
 
-function SortableMediaItem({ item, index, total, onMove, onRemove }) {
+function SortableMediaItem({ item, index, total, onMove, onRemove, onRetryLocal }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: item.id });
+  const [loadError, setLoadError] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
 
   const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    zIndex: isDragging ? 30 : 1,
+    transform: CSS.Translate.toString(transform),
+    transition: isDragging ? 'none' : transition,
+    zIndex: isDragging ? 40 : 1,
+    willChange: isDragging ? 'transform' : 'auto',
+  };
+
+  const displayUrl = (() => {
+    if (!item.url) return '';
+    if (retryTick === 0 || item.url.startsWith('blob:') || item.url.startsWith('data:')) {
+      return item.url;
+    }
+    const sep = item.url.includes('?') ? '&' : '?';
+    return `${item.url}${sep}r=${retryTick}`;
+  })();
+
+  const isUnresolvedLocal =
+    item.source === 'local' && (!item.url || String(item.url).startsWith('local://'));
+
+  const handleRetryLoad = (e) => {
+    e.stopPropagation();
+    setLoadError(false);
+    setRetryTick((t) => t + 1);
+    if (item.source === 'local' && onRetryLocal) {
+      onRetryLocal(item);
+    }
   };
 
   return (
     <div
       ref={setNodeRef}
       style={style}
-      className={`group relative overflow-hidden rounded-2xl border bg-white transition ${
+      className={`group relative overflow-hidden rounded-2xl border bg-white select-none ${
         isDragging
-          ? 'border-[#1877f2] shadow-lg ring-2 ring-[#1877f2]/30'
-          : 'border-[#dadde1]'
+          ? 'border-[#1877f2] opacity-95 shadow-2xl ring-2 ring-[#1877f2]/50'
+          : loadError
+            ? 'border-[#e41e3f]/40'
+            : 'border-[#dadde1]'
       }`}
     >
       {/* Cover Badge for 1st item */}
@@ -58,33 +88,88 @@ function SortableMediaItem({ item, index, total, onMove, onRemove }) {
         </div>
       )}
 
-      {/* Drag Handle */}
+      {/* Uploading indicator badge */}
+      {item.uploading && (
+        <div className="absolute bottom-11 left-2 z-10 inline-flex items-center gap-1 rounded-full bg-[#1877f2]/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs">
+          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+          กำลังอัปโหลด...
+        </div>
+      )}
+
+      {/* Local origin badge */}
+      {!item.uploading && item.source === 'local' && (
+        <div
+          title={item.origin_label || 'Local browser storage'}
+          className="absolute bottom-11 left-2 z-10 inline-flex items-center gap-1 rounded-full bg-[#1b6e2d]/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs"
+        >
+          Local
+        </div>
+      )}
+
+      {/* Drag Handle (larger touch target + touch-none for smooth mobile dragging) */}
       <button
         type="button"
         {...attributes}
         {...listeners}
-        title="ลากเพื่อจัดเรียง"
-        className="absolute top-2 right-2 z-10 cursor-grab rounded-full bg-black/60 p-1.5 text-white hover:bg-black/80 active:cursor-grabbing"
+        title="กดค้างแล้วลากเพื่อจัดเรียง"
+        className="absolute top-2 right-2 z-20 flex h-9 w-9 cursor-grab touch-none select-none items-center justify-center rounded-full bg-black/70 text-white shadow-md backdrop-blur-[2px] transition hover:bg-black/85 active:scale-95 active:cursor-grabbing sm:h-8 sm:w-8"
       >
-        <GripVertical className="h-3.5 w-3.5" />
+        <GripVertical className="h-4 w-4" />
       </button>
 
-      {/* Media Preview */}
-      <div className="aspect-square w-full bg-[#1c1e21]">
-        {item.type === 'video' ? (
-          <video src={item.url} className="h-full w-full object-cover" muted />
+      {/* Media Preview (also draggable anywhere on touch/mouse) */}
+      <div
+        {...(loadError || !displayUrl || isUnresolvedLocal ? {} : { ...attributes, ...listeners })}
+        className={`relative flex aspect-square w-full select-none items-center justify-center bg-[#f0f2f5] ${
+          loadError || !displayUrl || isUnresolvedLocal
+            ? ''
+            : 'cursor-grab touch-manipulation active:cursor-grabbing'
+        }`}
+      >
+        {loadError || !displayUrl || isUnresolvedLocal ? (
+          <div className="flex flex-col items-center justify-center gap-1.5 p-3 text-center">
+            <AlertTriangle className="h-6 w-6 text-[#e41e3f]" />
+            <p className="text-[11px] font-semibold text-[#050505]">
+              {item.type === 'video' ? 'โหลดวิดีโอไม่สำเร็จ' : 'โหลดรูปไม่สำเร็จ'}
+            </p>
+            <p className="text-[10px] text-[#65676b]">
+              {item.source === 'local'
+                ? 'ไม่พบไฟล์ Local ในเครื่องนี้ — เลือกไฟล์ใหม่'
+                : 'ตรวจสิทธิ์/401 หรือไฟล์บน MEGA'}
+            </p>
+            <button
+              type="button"
+              onClick={handleRetryLoad}
+              className="mt-1 inline-flex items-center gap-1 rounded-full border border-[#1877f2] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#1877f2] hover:bg-[#e7f3ff]"
+            >
+              <RotateCw className="h-3 w-3" />
+              ลองโหลดใหม่
+            </button>
+          </div>
+        ) : item.type === 'video' ? (
+          <video
+            key={`${item.id}-${retryTick}`}
+            src={displayUrl}
+            className="h-full w-full bg-[#1c1e21] object-cover"
+            muted
+            playsInline
+            preload="metadata"
+            onError={() => setLoadError(true)}
+          />
         ) : (
           <img
-            src={item.url}
+            key={`${item.id}-${retryTick}`}
+            src={displayUrl}
             alt={item.name}
             className="h-full w-full object-cover"
+            onError={() => setLoadError(true)}
           />
         )}
       </div>
 
-      {/* Footer Controls (Accessible Left/Right + Remove) */}
+      {/* Footer Controls */}
       <div className="flex items-center justify-between gap-1 border-t border-[#dadde1] bg-[#f0f2f5]/70 px-2 py-1.5">
-        <div className="flex items-center gap-1 truncate text-[11px] text-[#65676b]">
+        <div className="flex min-w-0 items-center gap-1 text-[11px] text-[#65676b]">
           {item.type === 'video' ? (
             <Film className="h-3 w-3 shrink-0 text-[#1877f2]" />
           ) : (
@@ -126,14 +211,14 @@ function SortableMediaItem({ item, index, total, onMove, onRemove }) {
   );
 }
 
-export default function MediaSortableGrid({ media, onChange }) {
+export default function MediaSortableGrid({ media, onChange, onRetryLocal }) {
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 120, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
 
-  const sorted = [...media].sort((a, b) => a.order - b.order);
-
+  const sorted = [...media].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const reindex = (arr) => arr.map((item, idx) => ({ ...item, order: idx }));
 
   const handleDragEnd = (event) => {
@@ -177,6 +262,7 @@ export default function MediaSortableGrid({ media, onChange }) {
               total={sorted.length}
               onMove={handleMove}
               onRemove={handleRemove}
+              onRetryLocal={onRetryLocal}
             />
           ))}
         </div>

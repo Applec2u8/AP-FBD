@@ -90,7 +90,7 @@ export default function UploadDrawer() {
       <button
         type="button"
         onClick={() => setDrawerOpen(true)}
-        className="fixed right-4 bottom-20 z-40 inline-flex items-center gap-2 rounded-full border border-[#1877f2]/30 bg-white px-4 py-2.5 text-xs font-semibold text-[#1877f2] shadow-lg transition hover:bg-[#e7f3ff]"
+        className="fixed right-3 bottom-20 z-40 inline-flex items-center gap-2 rounded-full border border-[#1877f2]/30 bg-white px-4 py-2.5 text-xs font-semibold text-[#1877f2] shadow-lg transition hover:bg-[#e7f3ff] lg:right-6 lg:bottom-20"
       >
         {hasActiveUploads ? (
           <Loader2 className="h-4 w-4 animate-spin" />
@@ -112,8 +112,8 @@ export default function UploadDrawer() {
   return (
     <aside
       aria-label="Upload Manager Drawer"
-      className={`fixed right-4 bottom-4 z-40 flex w-[calc(100vw-2rem)] max-w-md flex-col overflow-hidden rounded-[24px] border border-[#dadde1] bg-white shadow-2xl transition-all sm:right-6 ${
-        drawerMinimized ? 'h-14' : 'max-h-[78vh]'
+      className={`fixed right-3 bottom-20 z-40 flex w-[calc(100vw-1.5rem)] max-w-md flex-col overflow-hidden rounded-[24px] border border-[#dadde1] bg-white shadow-2xl transition-all sm:right-6 lg:bottom-4 ${
+        drawerMinimized ? 'h-14' : 'max-h-[70vh] lg:max-h-[78vh]'
       }`}
     >
       {/* Drawer Header */}
@@ -178,10 +178,10 @@ export default function UploadDrawer() {
             const jobActive = job.items.some(
               (i) => i.status === 'uploading' || i.status === 'queued'
             );
-            const doneCount = job.items.filter(
-              (i) => i.status === 'success' || i.status === 'deduped'
-            ).length;
+            const newCount = job.items.filter((i) => i.status === 'success').length;
             const dedupCount = job.items.filter((i) => i.status === 'deduped').length;
+            const replacedCount = job.items.filter((i) => i.status === 'replaced').length;
+            const doneCount = newCount + dedupCount + replacedCount;
 
             return (
               <div
@@ -195,7 +195,7 @@ export default function UploadDrawer() {
                     </p>
                     <p className="text-[11px] text-[#65676b]">
                       {t('upload.readyCount', { done: doneCount, total: job.items.length })}
-                      {dedupCount > 0 ? ` ${t('upload.dedupSkipped', { count: dedupCount })}` : ''}
+                      {' · '}ใหม่ {newCount} / ซ้ำ {dedupCount} / ทับ {replacedCount}
                     </p>
                   </div>
 
@@ -217,6 +217,7 @@ export default function UploadDrawer() {
                     const isQueued = item.status === 'queued';
                     const isSuccess = item.status === 'success';
                     const isDeduped = item.status === 'deduped';
+                    const isReplaced = item.status === 'replaced';
                     const isInterrupted = item.status === 'interrupted';
                     const isFailed = item.status === 'failed' || item.status === 'cancelled';
 
@@ -230,7 +231,7 @@ export default function UploadDrawer() {
                             {isQueued && (
                               <Clock className="h-3.5 w-3.5 shrink-0 text-[#65676b]" />
                             )}
-                            {isSuccess && (
+                            {(isSuccess || isReplaced) && (
                               <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#31a24c]" />
                             )}
                             {isDeduped && (
@@ -251,6 +252,10 @@ export default function UploadDrawer() {
                             {isDeduped ? (
                               <span className="rounded-full bg-[#e7f3ff] px-2 py-0.5 text-[10px] font-semibold text-[#1877f2]">
                                 {t('upload.dedupBadge')}
+                              </span>
+                            ) : isReplaced ? (
+                              <span className="rounded-full bg-[#31a24c]/15 px-2 py-0.5 text-[10px] font-semibold text-[#1b6e2d]">
+                                อัปเดตทับ (hash เปลี่ยน)
                               </span>
                             ) : (
                               <span className="text-[11px] font-semibold text-[#65676b]">
@@ -278,7 +283,7 @@ export default function UploadDrawer() {
                               </button>
                             )}
 
-                            {isInterrupted && (
+                            {(isInterrupted || (isFailed && (item.error || '').includes('ไม่พบไฟล์ต้นฉบับ'))) && (
                               <label className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#1877f2] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#1877f2] hover:bg-[#e7f3ff]">
                                 <RotateCcw className="h-2.5 w-2.5" />
                                 <span>{t('upload.reselectFile')}</span>
@@ -295,7 +300,7 @@ export default function UploadDrawer() {
                               </label>
                             )}
 
-                            {isFailed && (
+                            {isFailed && !(item.error || '').includes('ไม่พบไฟล์ต้นฉบับ') && (
                               <button
                                 type="button"
                                 onClick={() => retryItemUpload(job.id, item.id)}
