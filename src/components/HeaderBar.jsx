@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   FileText,
   Users,
@@ -10,15 +10,19 @@ import {
   RefreshCw,
   LogOut,
   LogIn,
+  BookOpen,
+  AlertTriangle,
 } from 'lucide-react';
 import LanguageSwitcher from './LanguageSwitcher';
 import { useI18n } from '../contexts/I18nContext';
+import { LATEST_EXTENSION_VERSION, compareVersions } from '../config/extension';
 
 const TAB_ITEMS = [
   { id: 'templates', key: 'header.nav.templates', icon: FileText },
   { id: 'groups', key: 'header.nav.groups', icon: Users },
   { id: 'campaigns', key: 'header.nav.campaigns', icon: Rocket },
   { id: 'relay', key: 'header.nav.relay', icon: Repeat },
+  { id: 'guide', key: 'header.nav.guide', icon: BookOpen },
 ];
 
 export default function HeaderBar({
@@ -36,6 +40,29 @@ export default function HeaderBar({
 }) {
   const { t } = useI18n();
   const [scrolled, setScrolled] = useState(false);
+  const [hoveredTabId, setHoveredTabId] = useState(null);
+  const hoverOpenTimerRef = useRef(null);
+  const hoverCloseTimerRef = useRef(null);
+
+  const handleNavEnter = (tabId) => {
+    clearTimeout(hoverCloseTimerRef.current);
+    clearTimeout(hoverOpenTimerRef.current);
+    // Open immediately on hover — smooth CSS grid-cols slide animation handles the glide!
+    setHoveredTabId(tabId);
+  };
+
+  const handleNavLeave = () => {
+    clearTimeout(hoverOpenTimerRef.current);
+    clearTimeout(hoverCloseTimerRef.current);
+    setHoveredTabId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(hoverOpenTimerRef.current);
+      clearTimeout(hoverCloseTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     let ticking = false;
@@ -71,8 +98,8 @@ export default function HeaderBar({
             }`}
         >
           {/* Left: AP-FBD Logo Mark + Wordmark + DB Badge */}
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#f0f2f5] p-1 ring-1 ring-[#dadde1] sm:h-10 sm:w-10 sm:rounded-2xl">
+          <div className="flex min-w-0 shrink-0 items-center gap-2 sm:gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#f0f2f5] p-1 ring-1 ring-[#dadde1] sm:h-9 sm:w-9 sm:rounded-2xl xl:h-10 xl:w-10">
               <img
                 src="/logo.png"
                 alt="AP-FBD"
@@ -80,8 +107,8 @@ export default function HeaderBar({
               />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <span className="shrink-0 whitespace-nowrap text-[13px] font-bold tracking-tight text-[#050505] sm:text-base">
+              <div className="flex items-center gap-1.5">
+                <span className="shrink-0 whitespace-nowrap text-[13px] font-bold tracking-tight text-[#050505] sm:text-[15px] xl:text-base">
                   AP-FBD
                 </span>
                 <span
@@ -102,7 +129,7 @@ export default function HeaderBar({
                     }`}
                 >
                   <Database className="h-3 w-3 shrink-0" />
-                  <span className="hidden xs:inline sm:inline">
+                  <span className="hidden sm:inline lg:hidden 2xl:inline">
                     {syncStatus === 'connected'
                       ? t('header.dbConnected')
                       : syncStatus === 'error'
@@ -118,16 +145,16 @@ export default function HeaderBar({
                   disabled={testingDb}
                   onClick={onTestDbConnection}
                   title={t('header.testDb')}
-                  className="hidden shrink-0 items-center gap-1 rounded-full border border-[#dadde1] bg-[#f0f2f5] px-2 py-0.5 text-[11px] font-semibold text-[#050505] transition hover:bg-[#e4e6eb] disabled:opacity-50 sm:inline-flex"
+                  className="hidden shrink-0 items-center gap-1 rounded-full border border-[#dadde1] bg-[#f0f2f5] p-1 text-[11px] font-semibold text-[#050505] transition hover:bg-[#e4e6eb] disabled:opacity-50 sm:inline-flex 2xl:px-2 2xl:py-0.5"
                 >
-                  <RefreshCw className={`h-3 w-3 sm:hidden ${testingDb ? 'animate-spin' : ''}`} />
-                  <span className="hidden sm:inline">
+                  <RefreshCw className={`h-3 w-3 ${testingDb ? 'animate-spin' : ''}`} />
+                  <span className="hidden whitespace-nowrap 2xl:inline">
                     {testingDb ? t('header.testingDb') : t('header.testDb')}
                   </span>
                 </button>
               </div>
               <p
-                className={`hidden overflow-hidden text-[11px] leading-tight text-[#65676b] transition-[max-height,opacity] duration-200 sm:block ${scrolled ? 'max-h-0 opacity-0' : 'max-h-4 opacity-100'
+                className={`hidden overflow-hidden whitespace-nowrap text-[11px] leading-tight text-[#65676b] transition-[max-height,opacity] duration-200 2xl:block ${scrolled ? 'max-h-0 opacity-0' : 'max-h-4 opacity-100'
                   }`}
               >
                 {t('header.subtitle')}
@@ -135,26 +162,46 @@ export default function HeaderBar({
             </div>
           </div>
 
-          {/* Center: Floating Nav Pill (Desktop lg+) */}
+          {/* Center: Floating Nav Pill (Desktop lg+):
+              - Medium Desktop (lg to <xl): Icon-only that smoothly slides out label on hover (or active)
+              - Wide Desktop (xl+): Full icon + label always visible */}
           <nav
             aria-label="Primary navigation"
-            className="hidden items-center justify-center gap-1 rounded-full border border-[#dadde1] bg-[#f0f2f5] p-1 lg:flex"
+            onMouseLeave={handleNavLeave}
+            className="hidden min-w-0 items-center justify-center gap-1 rounded-full border border-[#dadde1] bg-[#f0f2f5] p-1 lg:flex"
           >
             {TAB_ITEMS.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
+              const isHovered = hoveredTabId === tab.id;
+              const expanded = isActive || isHovered;
               return (
                 <button
                   key={tab.id}
                   type="button"
+                  title={t(tab.key)}
+                  onMouseEnter={() => handleNavEnter(tab.id)}
+                  onFocus={() => setHoveredTabId(tab.id)}
+                  onBlur={handleNavLeave}
                   onClick={() => onTabChange(tab.id, true)}
-                  className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors ${isActive
+                  className={`flex shrink-0 items-center rounded-full px-2.5 py-1.5 text-sm font-medium transition-[background-color,color,padding,box-shadow] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] xl:px-3.5 ${isActive
                     ? 'bg-[#1877f2] text-white shadow-sm'
-                    : 'text-[#65676b] hover:bg-white/70 hover:text-[#050505]'
+                    : isHovered
+                      ? 'bg-white text-[#050505] shadow-xs'
+                      : 'text-[#65676b] hover:bg-white/80 hover:text-[#050505]'
                     }`}
                 >
                   <Icon className="h-4 w-4 shrink-0" />
-                  <span>{t(tab.key)}</span>
+                  <span
+                    className={`grid transition-[grid-template-columns,opacity,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${expanded
+                      ? 'ml-1.5 grid-cols-[1fr] opacity-100'
+                      : 'ml-0 grid-cols-[0fr] opacity-0 xl:ml-1.5 xl:grid-cols-[1fr] xl:opacity-100'
+                      }`}
+                  >
+                    <span className="overflow-hidden whitespace-nowrap">
+                      {t(tab.key)}
+                    </span>
+                  </span>
                 </button>
               );
             })}
@@ -164,31 +211,54 @@ export default function HeaderBar({
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <LanguageSwitcher />
 
-            {extensionConnected ? (
-              <button
-                type="button"
-                onClick={onOpenExtensionModal}
-                title={t('header.extConnected')}
-                className="inline-flex items-center gap-1 rounded-full border border-[#31a24c]/30 bg-[#31a24c]/10 px-2.5 py-1.5 text-xs font-semibold text-[#31a24c] transition hover:bg-[#31a24c]/15 sm:gap-1.5 sm:px-3"
-              >
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span className="hidden md:inline">{t('header.extConnected')}</span>
-                {extensionVersion && (
-                  <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px]">
-                    v{extensionVersion}
+            {extensionConnected ? (() => {
+              const extOutdated =
+                compareVersions(extensionVersion, LATEST_EXTENSION_VERSION) < 0;
+              return (
+                <button
+                  type="button"
+                  onClick={onOpenExtensionModal}
+                  title={
+                    extOutdated
+                      ? t('extensionModal.versionOutdatedTitle', {
+                          current: extensionVersion || '?',
+                          latest: LATEST_EXTENSION_VERSION,
+                        })
+                      : t('header.extConnected')
+                  }
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-semibold transition sm:gap-1.5 sm:px-2.5 2xl:px-3 ${
+                    extOutdated
+                      ? 'border-[#f59e0b]/50 bg-[#fffbeb] text-[#b45309] hover:bg-[#fef3c7]'
+                      : 'border-[#31a24c]/30 bg-[#31a24c]/10 text-[#31a24c] hover:bg-[#31a24c]/15'
+                  }`}
+                >
+                  {extOutdated ? (
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-[#d97706]" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  )}
+                  <span className="hidden 2xl:inline">
+                    {extOutdated
+                      ? t('extensionModal.versionMismatchHeader', { latest: LATEST_EXTENSION_VERSION })
+                      : t('header.extConnected')}
                   </span>
-                )}
-              </button>
-            ) : (
+                  {extensionVersion && (
+                    <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px]">
+                      v{extensionVersion}
+                    </span>
+                  )}
+                </button>
+              );
+            })() : (
               <button
                 type="button"
                 onClick={onOpenExtensionModal}
-                className="inline-flex items-center gap-1 rounded-full bg-[#1877f2] px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#166fe5] sm:gap-1.5 sm:px-3"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#1877f2] px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#166fe5] sm:gap-1.5 sm:px-3"
               >
                 <Puzzle className="h-4 w-4 shrink-0" />
-                <span className="hidden sm:inline">{t('header.extAdd')}</span>
-                <span className="sm:hidden">Ext</span>
-                <span className="hidden rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-medium xl:inline">
+                <span className="hidden sm:inline lg:hidden xl:inline">{t('header.extAdd')}</span>
+                <span className="sm:hidden lg:inline xl:hidden">Ext</span>
+                <span className="hidden rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-medium 2xl:inline">
                   {t('header.extOneTime')}
                 </span>
               </button>
@@ -199,19 +269,19 @@ export default function HeaderBar({
                 type="button"
                 onClick={onSignOut}
                 title={`${t('auth.signOut')} (${userEmail})`}
-                className="inline-flex items-center gap-1 rounded-full border border-[#dadde1] bg-[#f0f2f5] p-1.5 text-xs font-semibold text-[#65676b] transition hover:bg-[#e41e3f]/10 hover:text-[#e41e3f] sm:px-2.5"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#dadde1] bg-[#f0f2f5] p-1.5 text-xs font-semibold text-[#65676b] transition hover:bg-[#e41e3f]/10 hover:text-[#e41e3f] 2xl:px-2.5"
               >
                 <LogOut className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden xl:inline">{t('auth.signOut')}</span>
+                <span className="hidden 2xl:inline">{t('auth.signOut')}</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={onOpenAuthModal}
-                className="inline-flex items-center gap-1 rounded-full bg-[#0b1d3a] px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#13428c]"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#0b1d3a] px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#13428c] sm:px-3"
               >
                 <LogIn className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden sm:inline">{t('auth.signInNav')}</span>
+                <span className="hidden sm:inline lg:hidden 2xl:inline">{t('auth.signInNav')}</span>
               </button>
             )}
           </div>
@@ -223,7 +293,7 @@ export default function HeaderBar({
         aria-label="Mobile navigation"
         className="fixed inset-x-0 bottom-0 z-50 border-t border-[#dadde1] bg-white/95 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(0,0,0,0.06)] backdrop-blur-md lg:hidden"
       >
-        <div className="mx-auto grid max-w-lg grid-cols-4 gap-1">
+        <div className="mx-auto grid max-w-lg grid-cols-5 gap-1">
           {TAB_ITEMS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;

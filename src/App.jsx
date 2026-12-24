@@ -16,6 +16,7 @@ import TemplatesTab from './components/tabs/TemplatesTab';
 import GroupsTab from './components/tabs/GroupsTab';
 import CampaignsTab from './components/tabs/CampaignsTab';
 import RelayTab from './components/tabs/RelayTab';
+import GuideTab from './components/tabs/GuideTab';
 import { useAppData } from './hooks/useAppData';
 import { useExtensionBridge } from './hooks/useExtensionBridge';
 import { resolveTemplateText } from './utils/templateEngine';
@@ -31,7 +32,7 @@ import {
 import { saveCachedGroupName } from './utils/groupNameCache';
 import { detectMediaKind, isVideoKind } from './utils/mediaKind';
 
-const VALID_TABS = new Set(['templates', 'groups', 'campaigns', 'relay']);
+const VALID_TABS = new Set(['templates', 'groups', 'campaigns', 'relay', 'guide']);
 
 function getInitialTabFromUrl() {
   try {
@@ -1521,6 +1522,10 @@ export default function App() {
               onNotify={notify}
             />
           )}
+
+          {activeTab === 'guide' && (
+            <GuideTab onNavigateTab={(tabId) => setActiveTab(tabId, true)} />
+          )}
         </div>
       </main>
 
@@ -1560,7 +1565,7 @@ export default function App() {
       <FloatingQueueProgress
         jobRuns={jobRuns}
         cooldownState={cooldownState}
-        onJumpToQueue={() => handleTabChange('campaigns', true)}
+        onJumpToQueue={() => setActiveTab('campaigns', true)}
       />
     </div>
     </UploadManagerProvider>
