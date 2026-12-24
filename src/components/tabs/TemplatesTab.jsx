@@ -24,10 +24,20 @@ import { useI18n } from '../../contexts/I18nContext';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   saveLocalMediaBlob,
-  getLocalMediaBlob,
+  resolveLocalMediaItem,
   normalizeMediaSource,
+  requestPersistentStorage,
+  getStorageEstimate,
+  formatBytes,
+  isFileSystemAccessSupported,
+  pickLocalMediaWithFileSystem,
+  pickLocalDirectory,
+  saveDirectoryHandle,
+  getTemplateFolderStatus,
+  verifyHandlePermission,
+  matchFilesInDirectory,
 } from '../../utils/localMediaStore';
-import { HardDrive, Cloud } from 'lucide-react';
+import { HardDrive, Cloud, FolderOpen, FolderKey, ShieldCheck, Globe } from 'lucide-react';
 
 const EMPTY_TEMPLATE = {
   id: null,
@@ -72,6 +82,9 @@ export default function TemplatesTab({
   );
   const [localFileMap, setLocalFileMap] = useState({}); // mediaId -> File
   const [localPreviewUrls, setLocalPreviewUrls] = useState({}); // mediaId -> objectUrl
+  const [localStatusMap, setLocalStatusMap] = useState({}); // mediaId -> 'ok' | 'permission_required' | 'missing_origin_mismatch' | 'file_deleted_from_disk'
+  const [storageInfo, setStorageInfo] = useState(null);
+  const [folderStatus, setFolderStatus] = useState({ hasFolder: false, permission: 'none', name: null });
   const [categoryFilter, setCategoryFilter] = useState('ทั้งหมด');
   const [hashtagInput, setHashtagInput] = useState('');
   const [mediaUrlInput, setMediaUrlInput] = useState('');
@@ -98,12 +111,39 @@ export default function TemplatesTab({
   }, [templates, categoryFilter]);
 
   const mediaSource = normalizeMediaSource(draft);
+  const fsSupported = isFileSystemAccessSupported();
+
+  const refreshStorageEstimate = useCallback(async () => {
+    const info = await getStorageEstimate();
+    setStorageInfo(info);
+  }, []);
+
+  useEffect(() => {
+    refreshStorageEstimate();
+  }, [refreshStorageEstimate]);
+
+  const handleRequestPersist = async () => {
+    await requestPersistentStorage();
+    await refreshStorageEstimate();
+  };
+
+  const refreshFolderStatus = useCallback(
+    async (templateId) => {
+      if (!fsSupported) return;
+      const status = await getTemplateFolderStatus(userId, templateId || 'global');
+      setFolderStatus(status);
+    },
+    [fsSupported, userId]
+  );
 
   const hydrateLocalPreviews = useCallback(
-    async (tpl, force = false) => {
+    async (tpl, force = false, requestPermission = false) => {
       const items = tpl?.media || [];
       if (normalizeMediaSource(tpl) !== 'local' || items.length === 0) return;
       const nextPreviews = {};
+      const nextStatuses = {};
+      let restoredCount = 0;
+
       for (const item of items) {
         const isLocalRef =
           !item.url ||
@@ -111,31 +151,152 @@ export default function TemplatesTab({
           item.url.startsWith('local:') ||
           item.source === 'local';
         if (!isLocalRef) continue;
-        if (!force && localPreviewUrls[item.id]) continue;
-        const blob = await getLocalMediaBlob(userId, item.id);
-        if (blob) {
-          nextPreviews[item.id] = URL.createObjectURL(blob);
+        if (!force && localPreviewUrls[item.id] && localStatusMap[item.id] === 'ok') continue;
+
+        const res = await resolveLocalMediaItem(userId, item, {
+          templateId: tpl.id || 'global',
+          requestPermission,
+        });
+        nextStatuses[item.id] = res.status;
+        if (res.status === 'ok' && res.blob) {
+          nextPreviews[item.id] = URL.createObjectURL(res.blob);
+          restoredCount += 1;
         }
       }
+
       if (Object.keys(nextPreviews).length > 0) {
         setLocalPreviewUrls((prev) => ({ ...prev, ...nextPreviews }));
       }
+      if (Object.keys(nextStatuses).length > 0) {
+        setLocalStatusMap((prev) => ({ ...prev, ...nextStatuses }));
+      }
+      refreshFolderStatus(tpl.id);
+      refreshStorageEstimate();
+      return restoredCount;
     },
-    [userId, localPreviewUrls]
+    [userId, localPreviewUrls, localStatusMap, refreshFolderStatus, refreshStorageEstimate]
   );
 
-  // Automatically hydrate Local IndexedDB previews on mount / page refresh
+  const handleLinkFolder = async () => {
+    if (!fsSupported) return;
+    try {
+      const dirHandle = await pickLocalDirectory();
+      if (!dirHandle) return;
+      const tplKey = draft.id || 'global';
+      const dirHandleKey = await saveDirectoryHandle(userId, tplKey, dirHandle);
+      await refreshFolderStatus(tplKey);
+
+      const rawMedia = draft.media || [];
+      const targetNames = rawMedia.map((m) => m.name).filter(Boolean);
+      const matched = await matchFilesInDirectory(dirHandle, targetNames);
+      const nextFileMap = {};
+      const nextPreviews = {};
+      const nextStatuses = {};
+      let restored = 0;
+
+      for (const item of rawMedia) {
+        const fh = matched.get(String(item.name || '').toLowerCase());
+        if (!fh) continue;
+        const file = await fh.getFile();
+        await saveLocalMediaBlob(userId, item.id, file, {
+          templateId: draft.id || 'global',
+          name: item.name || file.name,
+          type: item.type || (file.type?.startsWith('video/') ? 'video' : 'image'),
+          fileHandle: fh,
+          dirHandleKey,
+        });
+        nextFileMap[item.id] = file;
+        nextPreviews[item.id] = URL.createObjectURL(file);
+        nextStatuses[item.id] = 'ok';
+        restored += 1;
+      }
+
+      if (restored > 0) {
+        setLocalFileMap((prev) => ({ ...prev, ...nextFileMap }));
+        setLocalPreviewUrls((prev) => ({ ...prev, ...nextPreviews }));
+        setLocalStatusMap((prev) => ({ ...prev, ...nextStatuses }));
+        await refreshStorageEstimate();
+        onNotify?.({
+          type: 'success',
+          title: t('mediaSource.regrantSuccess', { count: restored }),
+        });
+      } else {
+        onNotify?.({
+          type: 'warning',
+          title: t('mediaSource.regrantNoneMatched'),
+        });
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        onNotify?.({
+          type: 'error',
+          title: t('mediaSource.permissionRequiredTitle'),
+          rawError: err?.message || String(err),
+        });
+      }
+    }
+  };
+
+  const handleRegrantFolderPermission = async (targetItem = null) => {
+    try {
+      const tplKey = draft.id || 'global';
+      if (targetItem && !folderStatus.hasFolder) {
+        const res = await resolveLocalMediaItem(userId, targetItem, {
+          templateId: tplKey,
+          requestPermission: true,
+        });
+        if (res.status === 'ok' && res.blob) {
+          setLocalPreviewUrls((prev) => ({
+            ...prev,
+            [targetItem.id]: URL.createObjectURL(res.blob),
+          }));
+          setLocalStatusMap((prev) => ({ ...prev, [targetItem.id]: 'ok' }));
+          await refreshStorageEstimate();
+          onNotify?.({
+            type: 'success',
+            title: t('mediaSource.regrantSuccess', { count: 1 }),
+          });
+          return;
+        }
+      }
+      if (folderStatus.handle) {
+        await verifyHandlePermission(folderStatus.handle, true);
+      }
+      const restored = await hydrateLocalPreviews(draft, true, true);
+      await refreshFolderStatus(tplKey);
+      if (restored > 0) {
+        onNotify?.({
+          type: 'success',
+          title: t('mediaSource.regrantSuccess', { count: restored }),
+        });
+      } else {
+        onNotify?.({
+          type: 'warning',
+          title: t('mediaSource.regrantNoneMatched'),
+        });
+      }
+    } catch (err) {
+      onNotify?.({
+        type: 'error',
+        title: t('mediaSource.permissionRequiredTitle'),
+        rawError: err?.message || String(err),
+      });
+    }
+  };
+
+  // Automatically hydrate Local IndexedDB previews & folder status on mount / template switch
   useEffect(() => {
     if (normalizeMediaSource(draft) !== 'local') return;
-    const hasMissingLocal = (draft.media || []).some(
+    refreshFolderStatus(draft.id);
+    const hasUncheckedLocal = (draft.media || []).some(
       (m) =>
         (!m.url || m.url.startsWith('local:') || m.url.startsWith('blob:')) &&
-        !localPreviewUrls[m.id]
+        !localStatusMap[m.id]
     );
-    if (hasMissingLocal) {
+    if (hasUncheckedLocal) {
       hydrateLocalPreviews(draft);
     }
-  }, [userId, draft.id, draft.media, draft.media_source, localPreviewUrls, hydrateLocalPreviews]);
+  }, [userId, draft.id, draft.media, draft.media_source, localStatusMap, hydrateLocalPreviews, refreshFolderStatus]);
 
   const selectTemplate = (tpl) => {
     setSelectedId(tpl.id);
@@ -184,6 +345,7 @@ export default function TemplatesTab({
           const pendingFile = localFileMap[item.id];
           if (pendingFile) {
             await saveLocalMediaBlob(userId, item.id, pendingFile, {
+              templateId: draft.id || 'global',
               name: item.name || pendingFile.name,
               type: item.type,
             });
@@ -200,6 +362,8 @@ export default function TemplatesTab({
             order: i,
             source: 'local',
             storage_provider: 'local',
+            saved_origin:
+              typeof window !== 'undefined' ? window.location.origin : '',
             origin_label: isExternalUrl
               ? item.origin_label || item.url
               : t('mediaSource.localFileOrigin'),
@@ -306,50 +470,86 @@ export default function TemplatesTab({
     }));
   };
 
+  const addPickedFiles = useCallback(
+    (entries) => {
+      if (!entries || entries.length === 0) return;
+      const currentSource = normalizeMediaSource(draft.media_source);
+      const nextFileMap = {};
+      const nextPreviews = {};
+      const nextStatuses = {};
+
+      const newItems = entries.map(({ file, handle }, idx) => {
+        const id = crypto.randomUUID();
+        const isVideo = file.type.startsWith('video/');
+        const previewUrl = URL.createObjectURL(file);
+        registerFile(id, file);
+        nextFileMap[id] = file;
+        nextPreviews[id] = previewUrl;
+        nextStatuses[id] = 'ok';
+        if (currentSource === 'local') {
+          saveLocalMediaBlob(userId, id, file, {
+            templateId: draft.id || 'global',
+            name: file.name,
+            type: isVideo ? 'video' : 'image',
+            fileHandle: handle || null,
+          })
+            .then(() => refreshStorageEstimate())
+            .catch(() => {});
+        }
+        return {
+          id,
+          name: file.name,
+          type: isVideo ? 'video' : 'image',
+          url: previewUrl,
+          size: file.size,
+          source: currentSource,
+          storage_provider: currentSource === 'local' ? 'local' : 'mega',
+          saved_origin:
+            currentSource === 'local' && typeof window !== 'undefined'
+              ? window.location.origin
+              : undefined,
+          origin_label:
+            currentSource === 'local'
+              ? t('mediaSource.localFileOrigin')
+              : 'Cloud (MEGA)',
+          order: (draft.media?.length || 0) + idx,
+        };
+      });
+
+      setLocalFileMap((prev) => ({ ...prev, ...nextFileMap }));
+      setLocalPreviewUrls((prev) => ({ ...prev, ...nextPreviews }));
+      setLocalStatusMap((prev) => ({ ...prev, ...nextStatuses }));
+      setDraft((prev) => ({
+        ...prev,
+        media: [...(prev.media || []), ...newItems],
+      }));
+    },
+    [draft.id, draft.media, draft.media_source, userId, registerFile, refreshStorageEstimate, t, setDraft]
+  );
+
   const handleFileUpload = (e) => {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
-
-    const currentSource = normalizeMediaSource(draft.media_source);
-    const nextFileMap = {};
-    const nextPreviews = {};
-
-    const newItems = files.map((file, idx) => {
-      const id = crypto.randomUUID();
-      const isVideo = file.type.startsWith('video/');
-      const previewUrl = URL.createObjectURL(file);
-      registerFile(id, file);
-      nextFileMap[id] = file;
-      nextPreviews[id] = previewUrl;
-      if (currentSource === 'local') {
-        saveLocalMediaBlob(userId, id, file, {
-          name: file.name,
-          type: isVideo ? 'video' : 'image',
-        }).catch(() => {});
-      }
-      return {
-        id,
-        name: file.name,
-        type: isVideo ? 'video' : 'image',
-        url: previewUrl,
-        size: file.size,
-        source: currentSource,
-        storage_provider: currentSource === 'local' ? 'local' : 'mega',
-        origin_label:
-          currentSource === 'local'
-            ? t('mediaSource.localFileOrigin')
-            : 'Cloud (MEGA)',
-        order: (draft.media?.length || 0) + idx,
-      };
-    });
-
-    setLocalFileMap((prev) => ({ ...prev, ...nextFileMap }));
-    setLocalPreviewUrls((prev) => ({ ...prev, ...nextPreviews }));
-    setDraft((prev) => ({
-      ...prev,
-      media: [...(prev.media || []), ...newItems],
-    }));
+    addPickedFiles(files.map((file) => ({ file, handle: null })));
     e.target.value = '';
+  };
+
+  const handleSmartUploadClick = async () => {
+    const currentSource = normalizeMediaSource(draft.media_source);
+    if (currentSource === 'local' && typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function') {
+      try {
+        const picked = await pickLocalMediaWithFileSystem();
+        if (picked && picked.length > 0) {
+          addPickedFiles(picked);
+        }
+        return;
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        // Fall through to standard file input on unexpected API error
+      }
+    }
+    const input = document.getElementById('ap-fbd-media-file-input');
+    input?.click();
   };
 
   const handleAddMediaUrl = () => {
@@ -695,17 +895,35 @@ export default function TemplatesTab({
               </p>
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#1877f2] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#166fe5]">
-              <Upload className="h-3.5 w-3.5" />
-              <span>{t('templates.uploadBtn')}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {mediaSource === 'local' && fsSupported && (
+                <button
+                  type="button"
+                  onClick={handleLinkFolder}
+                  title={t('mediaSource.linkFolderTip')}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#31a24c] bg-white px-3 py-1.5 text-xs font-semibold text-[#1b6e2d] transition hover:bg-[#31a24c]/10"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>{t('mediaSource.linkFolderBtn')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSmartUploadClick}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#1877f2] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#166fe5]"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{t('templates.uploadBtn')}</span>
+              </button>
               <input
+                id="ap-fbd-media-file-input"
                 type="file"
                 multiple
                 accept="image/*,video/*"
                 onChange={handleFileUpload}
                 className="hidden"
               />
-            </label>
+            </div>
           </div>
 
           {/* Media Source Switcher: Local (Recommended Default) vs Cloud (MEGA) */}
@@ -796,6 +1014,99 @@ export default function TemplatesTab({
                 ? t('mediaSource.adviceLocal')
                 : t('mediaSource.adviceCloud')}
             </div>
+
+            {/* Persistent Storage Quota & Linked Folder Status (Local mode only) */}
+            {mediaSource === 'local' && storageInfo?.supported && (
+              <div className="space-y-1.5 rounded-xl border border-[#dadde1] bg-white px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span
+                    className={`inline-flex items-center gap-1.5 font-semibold ${
+                      storageInfo.persisted ? 'text-[#1b6e2d]' : 'text-[#b45309]'
+                    }`}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                    {storageInfo.persisted
+                      ? t('mediaSource.persistentActive')
+                      : t('mediaSource.persistentRequest')}
+                  </span>
+                  {!storageInfo.persisted && (
+                    <button
+                      type="button"
+                      onClick={handleRequestPersist}
+                      className="rounded-full bg-[#1877f2]/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#1877f2] hover:bg-[#1877f2]/20"
+                    >
+                      {t('mediaSource.persistentBtn')}
+                    </button>
+                  )}
+                </div>
+                <div className="text-[10px] text-[#65676b]">
+                  {t('mediaSource.quotaLabel', {
+                    used: formatBytes(storageInfo.usageBytes),
+                    quota: formatBytes(storageInfo.quotaBytes),
+                    remaining: formatBytes(storageInfo.remainingBytes),
+                  })}
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e4e6eb]">
+                  <div
+                    className="h-full rounded-full bg-[#31a24c] transition-all"
+                    style={{ width: `${Math.max(2, Math.min(100, storageInfo.usedPercent || 0))}%` }}
+                  />
+                </div>
+                {folderStatus.hasFolder && folderStatus.permission === 'granted' && (
+                  <div className="flex items-center gap-1.5 pt-0.5 text-[10px] font-medium text-[#1b6e2d]">
+                    <FolderOpen className="h-3 w-3 shrink-0" />
+                    <span className="truncate">
+                      {t('mediaSource.folderLinkedBanner', { name: folderStatus.name })}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 1-Click Folder Permission Restore Banner */}
+            {mediaSource === 'local' &&
+              ((folderStatus.hasFolder && folderStatus.permission !== 'granted') ||
+                (draft.media || []).some((m) => localStatusMap[m.id] === 'permission_required')) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1877f2]/40 bg-[#e7f3ff] px-3 py-2.5 text-[11px] text-[#0b4ea2]">
+                  <div className="flex min-w-0 items-start gap-2">
+                    <FolderKey className="mt-0.5 h-4 w-4 shrink-0 text-[#1877f2]" />
+                    <span>
+                      {t('mediaSource.folderPermissionNeeded', {
+                        name: folderStatus.name || 'Local Folder',
+                      })}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRegrantFolderPermission}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#1877f2] px-3 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:bg-[#166fe5]"
+                  >
+                    <FolderKey className="h-3.5 w-3.5" />
+                    {t('mediaSource.regrantFolderBtn')}
+                  </button>
+                </div>
+              )}
+
+            {/* Origin Mismatch Banner */}
+            {mediaSource === 'local' &&
+              (() => {
+                const mismatched = (draft.media || []).find(
+                  (m) => localStatusMap[m.id] === 'missing_origin_mismatch'
+                );
+                if (!mismatched) return null;
+                return (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#d97706]/40 bg-[#fef3c7] px-3 py-2.5 text-[11px] leading-relaxed text-[#92400e]">
+                    <Globe className="mt-0.5 h-4 w-4 shrink-0 text-[#d97706]" />
+                    <span>
+                      {t('mediaSource.originMismatchBanner', {
+                        savedOrigin: mismatched.saved_origin || 'other origin',
+                        currentOrigin:
+                          typeof window !== 'undefined' ? window.location.origin : '',
+                      })}
+                    </span>
+                  </div>
+                );
+              })()}
           </div>
 
           {/* Optional URL input */}
@@ -852,9 +1163,11 @@ export default function TemplatesTab({
               ...m,
               url: localPreviewUrls[m.id] || m.url,
               source: m.source || mediaSource,
+              local_status: localStatusMap[m.id] || null,
             }))}
             onChange={(nextMedia) => setDraft({ ...draft, media: nextMedia })}
             onRetryLocal={() => hydrateLocalPreviews(draft, true)}
+            onRegrantPermission={(item) => handleRegrantFolderPermission(item)}
           />
         </div>
         </div>

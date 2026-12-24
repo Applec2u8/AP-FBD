@@ -6,6 +6,7 @@ import ExtensionModal from './components/ExtensionModal';
 import PostPreviewModal from './components/PostPreviewModal';
 import ToastContainer from './components/ToastContainer';
 import UploadDrawer from './components/UploadDrawer';
+import FloatingQueueProgress from './components/FloatingQueueProgress';
 import AuthGate from './components/AuthGate';
 import { UploadManagerProvider } from './contexts/UploadManagerContext';
 import { useI18n } from './contexts/I18nContext';
@@ -20,6 +21,7 @@ import { useExtensionBridge } from './hooks/useExtensionBridge';
 import { resolveTemplateText } from './utils/templateEngine';
 import {
   getLocalMediaBlob,
+  resolveLocalMediaItem,
   normalizeMediaSource,
 } from './utils/localMediaStore';
 import {
@@ -154,30 +156,81 @@ export default function App() {
     }
   }, [testDbConnection, notify]);
 
+  const [needsReviewTabMap, setNeedsReviewTabMap] = useState({}); // itemId -> { tabId, groupUrl, groupLabel, mediaKind, reason, runId, itemId }
+
   const handleExtensionJobEvent = useCallback(
     async (payload) => {
       if (!payload) return;
       if ('cooldown' in payload) {
         setCooldownState(payload.cooldown || null);
       }
-      const { runId, itemId, requestId, runStatus, itemStatus, errorNote } = payload;
+      const {
+        runId,
+        itemId,
+        requestId,
+        runStatus,
+        itemStatus,
+        errorNote,
+        needsReview,
+        tabId,
+        groupUrl,
+        groupLabel,
+        mediaKind,
+      } = payload;
       if (runId && (runStatus === 'completed' || runStatus === 'stopped' || runStatus === 'failed')) {
         setCooldownState((prev) => (prev?.runId === runId ? null : prev));
+      }
+      if (runId && itemId && needsReview) {
+        const cleanReason = String(errorNote || 'readiness_timeout').replace(/^needs_review:/, '');
+        setNeedsReviewTabMap((prev) => ({
+          ...prev,
+          [itemId]: {
+            runId,
+            itemId,
+            tabId: tabId || prev[itemId]?.tabId || null,
+            groupUrl: groupUrl || prev[itemId]?.groupUrl || '',
+            groupLabel: groupLabel || prev[itemId]?.groupLabel || '',
+            mediaKind: mediaKind || prev[itemId]?.mediaKind || null,
+            reason: cleanReason,
+          },
+        }));
+        const reasonKey = `campaigns.needsReviewReasons.${cleanReason}`;
+        const translatedReason = t(reasonKey);
+        notify({
+          type: 'warning',
+          title: groupLabel ? `${groupLabel} — Needs Review` : 'Needs Review',
+          message:
+            translatedReason && translatedReason !== reasonKey ? translatedReason : cleanReason,
+        });
+        await updateJobItemStatus(runId, itemId, 'failed', `needs_review:${cleanReason}`);
+      } else if (runId && itemId && itemStatus) {
+        if (itemStatus === 'running') {
+          const targetRun = jobRuns.find((r) => r.id === runId);
+          if (targetRun?.status === 'stopped') {
+            return;
+          }
+        }
+        if (itemStatus === 'success') {
+          setNeedsReviewTabMap((prev) => {
+            if (!prev[itemId]) return prev;
+            const next = { ...prev };
+            delete next[itemId];
+            return next;
+          });
+        }
+        await updateJobItemStatus(runId, itemId, itemStatus, errorNote || '');
       }
       if (runId && runStatus) {
         await updateJobRunStatus(runId, runStatus);
       }
-      if (runId && itemId && itemStatus) {
-        await updateJobItemStatus(runId, itemId, itemStatus, errorNote || '');
-      }
       if (requestId && itemStatus && itemStatus !== 'running') {
         await updateRetryAttempt(requestId, {
           status: itemStatus,
-          responseNote: errorNote || itemStatus,
+          responseNote: needsReview ? `needs_review:${errorNote || 'readiness_timeout'}` : (errorNote || itemStatus),
         });
       }
     },
-    [updateJobRunStatus, updateJobItemStatus, updateRetryAttempt]
+    [jobRuns, updateJobRunStatus, updateJobItemStatus, updateRetryAttempt, notify, t]
   );
 
   const [groupSyncState, setGroupSyncState] = useState({
@@ -235,7 +288,35 @@ export default function App() {
     dispatchQueueToExtension,
     sendControlCommand,
     syncGroupNamesViaExtension,
+    focusOrOpenTab,
   } = useExtensionBridge(handleExtensionJobEvent, handleGroupNameEvent);
+
+  const handleFocusReviewTab = useCallback(
+    (entry) => {
+      if (!entry) return;
+      focusOrOpenTab({
+        runId: entry.runId || null,
+        tabId: entry.tabId || null,
+        itemId: entry.itemId || entry.id || null,
+        groupUrl: entry.groupUrl || entry.group_url,
+        renderedText: entry.renderedText || entry.rendered_text || '',
+        allowReopen: entry.allowReopen === true,
+      });
+    },
+    [focusOrOpenTab]
+  );
+
+  const handleMarkReadyToSubmit = useCallback(
+    async (runId, itemId) => {
+      setNeedsReviewTabMap((prev) => {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+      await updateJobItemStatus(runId, itemId, 'pending', 'ready_to_submit');
+    },
+    [updateJobItemStatus]
+  );
 
   const getFreshAuthPayload = useCallback(async () => {
     if (!supabase) return null;
@@ -393,13 +474,18 @@ export default function App() {
           resolved.push({ ...item, source: 'local' });
           continue;
         }
-        const blob = await getLocalMediaBlob(user?.id || null, item.id);
-        if (!blob) {
+        const res = await resolveLocalMediaItem(user?.id || null, item, {
+          templateId: item?.template_id || 'global',
+        });
+        if (res.status !== 'ok' || !res.blob) {
           return {
             ok: false,
+            reason: res.status,
+            savedOrigin: res.savedOrigin || null,
             missingName: item?.name || item?.id || 'unknown',
           };
         }
+        const blob = res.blob;
         // Keep lightweight local:// reference; Extension streams chunks on-demand!
         resolved.push({
           id: item.id,
@@ -824,6 +910,150 @@ export default function App() {
       });
     },
     [requireAuth, relayRules, templates, handleStartCampaign]
+  );
+
+  const handleScopedRerun = useCallback(
+    async (run, targetItems, { scope } = {}) => {
+      if (!requireAuth() || !run || !Array.isArray(targetItems) || targetItems.length === 0) return;
+      const linkedRule = relayRules.find((r) => r.id === run.relay_rule_id);
+      const linkedTemplate = linkedRule
+        ? templates.find((tpl) => tpl.id === linkedRule.template_id)
+        : null;
+      const mediaSource = normalizeMediaSource(linkedTemplate);
+      const dispatchItems = [];
+
+      for (const it of targetItems) {
+        const logMeta = retryLogs.find((l) => l.job_item_id === it.id)?.payload;
+        const tpl =
+          (logMeta?.template_id && templates.find((t) => t.id === logMeta.template_id)) ||
+          linkedTemplate;
+        const itemSource = tpl ? normalizeMediaSource(tpl) : mediaSource;
+        const resolved = await resolveMediaForDispatch(tpl?.media || [], itemSource);
+        if (!resolved.ok) {
+          notify({
+            type: 'error',
+            title: t('mediaSource.localMissingTitle'),
+            message: t('mediaSource.localMissingError', { name: resolved.missingName }),
+          });
+          return;
+        }
+        const kind = detectMediaKind(resolved.media);
+        await updateJobItemStatus(run.id, it.id, 'pending', '');
+        dispatchItems.push({
+          id: it.id,
+          group_url: it.group_url,
+          group_label: it.group_label || it.group_url,
+          rendered_text: it.rendered_text,
+          media: resolved.media,
+          mediaSource: itemSource,
+          has_video: kind.has_video,
+          media_kind: kind.media_kind,
+        });
+      }
+
+      const authPayload = await getFreshAuthPayload();
+      await updateJobRunStatus(run.id, 'running');
+      dispatchQueueToExtension({
+        runId: run.id,
+        scopeKey: linkedRule ? `rule:${linkedRule.id}` : `run:${run.id}`,
+        isRetry: true,
+        preserveExistingTabs: true,
+        locale,
+        items: dispatchItems,
+        antiSpam: linkedRule?.anti_spam || DEFAULT_ANTI_SPAM,
+        dryRun:
+          linkedRule?.anti_spam?.dryRun !== undefined
+            ? Boolean(linkedRule.anti_spam.dryRun)
+            : true,
+        auth: authPayload,
+      });
+      notify({
+        type: 'success',
+        title: t('campaigns.startScopedRerunBtn', { count: dispatchItems.length }),
+        message: `${run.campaign_title} (${scope || 'scoped'})`,
+      });
+    },
+    [
+      requireAuth,
+      relayRules,
+      templates,
+      retryLogs,
+      resolveMediaForDispatch,
+      getFreshAuthPayload,
+      updateJobItemStatus,
+      updateJobRunStatus,
+      dispatchQueueToExtension,
+      locale,
+      notify,
+      t,
+    ]
+  );
+
+  const handlePromoteToLive = useCallback(
+    async (run, readyItems) => {
+      if (!requireAuth() || !run || !Array.isArray(readyItems) || readyItems.length === 0) return;
+      const linkedRule = relayRules.find((r) => r.id === run.relay_rule_id);
+      const linkedTemplate = linkedRule
+        ? templates.find((tpl) => tpl.id === linkedRule.template_id)
+        : null;
+      const mediaSource = normalizeMediaSource(linkedTemplate);
+      const dispatchItems = [];
+
+      for (const it of readyItems) {
+        const logMeta = retryLogs.find((l) => l.job_item_id === it.id)?.payload;
+        const tpl =
+          (logMeta?.template_id && templates.find((t) => t.id === logMeta.template_id)) ||
+          linkedTemplate;
+        const itemSource = tpl ? normalizeMediaSource(tpl) : mediaSource;
+        const resolved = await resolveMediaForDispatch(tpl?.media || [], itemSource);
+        const kind = detectMediaKind(resolved.ok ? resolved.media : []);
+        await updateJobItemStatus(run.id, it.id, 'pending', 'promoting_live');
+        dispatchItems.push({
+          id: it.id,
+          group_url: it.group_url,
+          group_label: it.group_label || it.group_url,
+          rendered_text: it.rendered_text,
+          media: resolved.ok ? resolved.media : [],
+          mediaSource: itemSource,
+          has_video: kind.has_video,
+          media_kind: kind.media_kind,
+          dryRun: false,
+        });
+      }
+
+      const authPayload = await getFreshAuthPayload();
+      await updateJobRunStatus(run.id, 'running');
+      dispatchQueueToExtension({
+        runId: run.id,
+        scopeKey: linkedRule ? `rule:${linkedRule.id}` : `run:${run.id}`,
+        promoteLive: true,
+        reuseOpenTabs: true,
+        locale,
+        items: dispatchItems,
+        antiSpam: linkedRule?.anti_spam || DEFAULT_ANTI_SPAM,
+        dryRun: false,
+        auth: authPayload,
+      });
+      notify({
+        type: 'success',
+        title: t('campaigns.promotedLiveSuccess', { count: dispatchItems.length }),
+        message: run.campaign_title,
+      });
+    },
+    [
+      requireAuth,
+      relayRules,
+      templates,
+      retryLogs,
+      resolveMediaForDispatch,
+      getFreshAuthPayload,
+      updateJobItemStatus,
+      updateJobRunStatus,
+      dispatchQueueToExtension,
+      locale,
+      notify,
+      t,
+    ]
   );
 
   const handleRunRuleNow = useCallback(
@@ -1259,6 +1489,8 @@ export default function App() {
               onSkipItem={handleSkipItem}
               onRunItemNow={handleRunItemNow}
               onRestartRun={handleRestartRun}
+              onScopedRerun={handleScopedRerun}
+              onPromoteToLive={handlePromoteToLive}
               onPauseRun={handlePauseRun}
               onResumeRun={handleResumeRun}
               onStopRun={handleStopRun}
@@ -1266,6 +1498,9 @@ export default function App() {
               onClearAllRuns={guardedClearAllJobRuns}
               onCloseRunTabs={handleCloseRunTabs}
               onEmergencyStopVideo={handleEmergencyStopVideo}
+              needsReviewTabMap={needsReviewTabMap}
+              onFocusReviewTab={handleFocusReviewTab}
+              onMarkReadyToSubmit={handleMarkReadyToSubmit}
               activeVideoGuard={activeVideoGuard}
               cooldownState={cooldownState}
               onNotify={notify}
@@ -1321,6 +1556,12 @@ export default function App() {
       />
 
       <UploadDrawer />
+
+      <FloatingQueueProgress
+        jobRuns={jobRuns}
+        cooldownState={cooldownState}
+        onJumpToQueue={() => handleTabChange('campaigns', true)}
+      />
     </div>
     </UploadManagerProvider>
   );

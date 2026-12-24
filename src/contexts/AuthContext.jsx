@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { purgeLocalMediaExcept } from '../utils/localMediaStore';
+import { requestPersistentStorage } from '../utils/localMediaStore';
 
 const AuthContext = createContext(null);
 
@@ -24,21 +24,9 @@ export async function purgeClientCaches(keepUserId = null) {
     // ignore storage errors
   }
 
-  // Strictly isolate IndexedDB per user WITHOUT deleting the logged-in user's Local media on refresh
-  try {
-    if (keepUserId) {
-      await purgeLocalMediaExcept(keepUserId);
-    } else if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
-      const dbs = await indexedDB.databases();
-      for (const db of dbs) {
-        if (db?.name) {
-          indexedDB.deleteDatabase(db.name);
-        }
-      }
-    }
-  } catch {
-    // ignore IndexedDB errors
-  }
+  // IMPORTANT: Never delete IndexedDB (`ap_fbd_local_media_v1`) on sign-out or session expiry!
+  // Local media blobs and File System handles are strictly isolated per `userId` key prefix,
+  // so deleting the whole DB destroys user files whenever a token expires or user signs back in.
 }
 
 export function AuthProvider({ children }) {
@@ -61,6 +49,7 @@ export function AuthProvider({ children }) {
       prevUserIdRef.current = nextUser?.id || null;
       if (nextUser?.id) {
         purgeClientCaches(nextUser.id);
+        requestPersistentStorage().catch(() => {});
       }
       setSession(nextSession);
       setUser(nextUser);

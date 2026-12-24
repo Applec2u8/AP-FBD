@@ -12,7 +12,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { resolveTemplateText } from '../utils/templateEngine';
-import { getLocalMediaBlob } from '../utils/localMediaStore';
+import { resolveLocalMediaItem } from '../utils/localMediaStore';
 import { useAuth } from '../contexts/AuthContext';
 import { useI18n } from '../contexts/I18nContext';
 
@@ -136,9 +136,11 @@ export default function PostPreviewModal({
         const isLocalRef =
           !url || url.startsWith('local://') || url.startsWith('blob:') || item?.source === 'local';
         if (!isLocalRef) continue;
-        const blob = await getLocalMediaBlob(userId, item.id);
-        if (blob && !cancelled) {
-          const objUrl = URL.createObjectURL(blob);
+        const res = await resolveLocalMediaItem(userId, item, {
+          templateId: template.id || 'global',
+        });
+        if (res.blob && !cancelled) {
+          const objUrl = URL.createObjectURL(res.blob);
           createdUrls.push(objUrl);
           next[item.id] = objUrl;
         }

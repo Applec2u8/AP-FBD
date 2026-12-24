@@ -23,6 +23,7 @@ import AntiSpamGuard from '../AntiSpamGuard';
 import ActionButton from '../ActionButton';
 import MediaSourceBadge from '../MediaSourceBadge';
 import MediaKindBadge from '../MediaKindBadge';
+import PostRunModal from '../PostRunModal';
 import { isVideoKind } from '../../utils/mediaKind';
 import { DEFAULT_ANTI_SPAM } from '../../data/mockData';
 import { evaluateAntiSpamRisk, resolveTemplateText } from '../../utils/templateEngine';
@@ -57,6 +58,8 @@ export default function CampaignsTab({
   onSkipItem,
   onRunItemNow,
   onRestartRun,
+  onScopedRerun,
+  onPromoteToLive,
   onPauseRun,
   onResumeRun,
   onStopRun,
@@ -64,6 +67,9 @@ export default function CampaignsTab({
   onClearAllRuns,
   onCloseRunTabs,
   onEmergencyStopVideo,
+  needsReviewTabMap = {},
+  onFocusReviewTab,
+  onMarkReadyToSubmit,
   activeVideoGuard = null,
   cooldownState = null,
   onNotify,
@@ -77,7 +83,21 @@ export default function CampaignsTab({
   const [deletingSelected, setDeletingSelected] = useState(false);
   const [confirmClearModal, setConfirmClearModal] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
+  const [postRunTarget, setPostRunTarget] = useState(null);
+  const [rerunMenuRunId, setRerunMenuRunId] = useState(null);
+  const rerunCloseTimerRef = useRef(null);
   const lastScrolledTargetRef = useRef(null);
+
+  useEffect(() => {
+    if (!rerunMenuRunId) return;
+    const onDocClick = (e) => {
+      if (!e.target.closest?.(`[data-rerun-menu="${rerunMenuRunId}"]`)) {
+        setRerunMenuRunId(null);
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    return () => document.removeEventListener('click', onDocClick);
+  }, [rerunMenuRunId]);
 
   // Auto-scroll precisely to the first active/running queue card or item (and on mount)
   useEffect(() => {
@@ -185,8 +205,117 @@ export default function CampaignsTab({
     }
   };
 
+  const needsReviewItems = useMemo(() => {
+    const list = [];
+    for (const run of jobRuns || []) {
+      for (const item of run.items || []) {
+        const note = String(item.error_note || '');
+        const mapped = needsReviewTabMap[item.id];
+        if (item.status === 'failed' && (note.startsWith('needs_review:') || mapped)) {
+          const reason =
+            mapped?.reason || note.replace(/^needs_review:/, '').trim() || 'readiness_timeout';
+          const logMeta = retryLogs.find((l) => l.job_item_id === item.id)?.payload;
+          list.push({
+            run,
+            item,
+            runId: run.id,
+            itemId: item.id,
+            tabId: mapped?.tabId || null,
+            groupUrl: mapped?.groupUrl || item.group_url,
+            groupLabel: mapped?.groupLabel || item.group_label || item.group_url,
+            mediaKind: mapped?.mediaKind || logMeta?.media_kind || null,
+            reason,
+          });
+        }
+      }
+    }
+    return list;
+  }, [jobRuns, needsReviewTabMap, retryLogs]);
+
   return (
     <div className="space-y-6">
+      {/* Side Panel & Dashboard Needs Review Jump List */}
+      {needsReviewItems.length > 0 && (
+        <section className="rounded-2xl border border-[#f59e0b]/50 bg-[#fffbeb] p-3.5 shadow-sm sm:p-4">
+          <div className="mb-2.5 flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#d97706]" />
+              <div>
+                <h3 className="text-xs font-bold text-[#92400e] sm:text-sm">
+                  {t('campaigns.needsReviewTitle', { count: needsReviewItems.length })}
+                </h3>
+                <p className="text-[11px] leading-snug text-[#92400e]/85">
+                  {t('campaigns.needsReviewSubtitle')}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {needsReviewItems.map((entry) => {
+              const reasonKey = `campaigns.needsReviewReasons.${entry.reason}`;
+              const translatedReason = t(reasonKey);
+              const reasonLabel =
+                translatedReason && translatedReason !== reasonKey
+                  ? translatedReason
+                  : entry.reason;
+              return (
+                <div
+                  key={entry.itemId}
+                  className="flex flex-col gap-2 rounded-xl border border-[#f59e0b]/35 bg-white px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {entry.mediaKind && (
+                        <MediaKindBadge kind={entry.mediaKind} compact />
+                      )}
+                      <span className="truncate text-xs font-semibold text-[#050505]">
+                        {entry.groupLabel}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-full bg-[#fef3c7] px-2 py-0.5 text-[10px] font-semibold text-[#92400e]">
+                        {reasonLabel}
+                      </span>
+                      <span className="font-mono text-[10px] text-[#65676b]">
+                        {entry.reason}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onFocusReviewTab?.(entry)}
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-[#1877f2] px-3 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:bg-[#166fe5]"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      {t('campaigns.goToTabBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMarkReadyToSubmit?.(entry.runId, entry.itemId)}
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[#31a24c] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#1b6e2d] hover:bg-[#31a24c]/10"
+                    >
+                      <CheckCircle2 className="h-3 w-3" />
+                      {t('campaigns.markReadyBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRetryItem?.(entry.run, entry.item, antiSpam, dryRun)}
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[#dadde1] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#050505] hover:bg-[#f0f2f5]"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      {t('campaigns.requeueBtn')}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Live Queue Monitor (Campaign Runner & Anti-Spam moved to Relay & Settings) */}
       {false && (
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -507,7 +636,7 @@ export default function CampaignsTab({
                 <div
                   key={run.id}
                   id={`queue-run-${run.id}`}
-                  className={`scroll-mt-24 overflow-hidden rounded-2xl border transition ${
+                  className={`scroll-mt-24 rounded-2xl border transition ${
                     isActiveCard
                       ? 'border-[#1877f2]/60 bg-[#e7f3ff]/35 shadow-sm ring-1 ring-[#1877f2]/15'
                       : queueNumber !== null
@@ -516,7 +645,7 @@ export default function CampaignsTab({
                   }`}
                 >
                   {/* Run Header */}
-                  <div className="flex flex-col gap-2.5 border-b border-[#dadde1] bg-white px-3 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-4 sm:py-3">
+                  <div className="flex flex-col gap-2.5 rounded-t-2xl border-b border-[#dadde1] bg-white px-3 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-4 sm:py-3">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2.5">
                       <input
                         type="checkbox"
@@ -623,25 +752,113 @@ export default function CampaignsTab({
                           {t('campaigns.killSwitch')}
                         </ActionButton>
                       )}
-                      {(run.status === 'stopped' || run.status === 'failed') && (
-                        <ActionButton
+                      {(run.status === 'completed' ||
+                        run.status === 'stopped' ||
+                        run.status === 'failed') && (
+                        <button
                           type="button"
-                          loading={controlBusyId === `restart-${run.id}`}
-                          progressText={t('campaigns.restartingRunBtn')}
-                          onClick={async () => {
-                            setControlBusyId(`restart-${run.id}`);
-                            try {
-                              await onRestartRun?.(run, antiSpam, dryRun);
-                            } finally {
-                              setControlBusyId(null);
-                            }
-                          }}
-                          className="rounded-full bg-[#1877f2] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#166fe5] sm:px-3 sm:text-xs"
+                          onClick={() => setPostRunTarget(run)}
+                          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#31a24c] bg-[#31a24c]/10 px-2.5 py-1 text-[10px] font-semibold text-[#1b6e2d] hover:bg-[#31a24c]/20 sm:px-3 sm:text-[11px]"
                         >
-                          <RotateCcw className="mr-1 inline h-3.5 w-3.5" />
-                          {t('campaigns.restartRunBtn')}
-                        </ActionButton>
+                          <Rocket className="h-3 w-3 shrink-0" />
+                          {t('campaigns.postRunBtn')}
+                        </button>
                       )}
+                      {(run.status === 'stopped' ||
+                        run.status === 'failed' ||
+                        run.status === 'paused' ||
+                        (run.status === 'completed' &&
+                          (run.items || []).some((it) => it.status !== 'success'))) && (() => {
+                        const allItems = run.items || [];
+                        // Include failed, skipped, needs_review, pending, and interrupted running items
+                        // so resuming continues from the problem item through every unfinished item in queue order.
+                        const issueItems = allItems.filter((it) => it.status !== 'success');
+                        const menuOpen = rerunMenuRunId === run.id;
+                        return (
+                          <div
+                            data-rerun-menu={run.id}
+                            className="relative"
+                            onMouseEnter={() => {
+                              if (window.matchMedia?.('(hover: hover)').matches) {
+                                clearTimeout(rerunCloseTimerRef.current);
+                                setRerunMenuRunId(run.id);
+                              }
+                            }}
+                            onMouseLeave={() => {
+                              if (window.matchMedia?.('(hover: hover)').matches) {
+                                rerunCloseTimerRef.current = setTimeout(() => {
+                                  setRerunMenuRunId((prev) => (prev === run.id ? null : prev));
+                                }, 140);
+                              }
+                            }}
+                          >
+                            <ActionButton
+                              type="button"
+                              loading={controlBusyId === `restart-${run.id}`}
+                              progressText={t('campaigns.restartingRunBtn')}
+                              onClick={() => {
+                                setRerunMenuRunId((prev) => (prev === run.id ? null : run.id));
+                              }}
+                              className="rounded-full bg-[#1877f2] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#166fe5] sm:px-3 sm:text-xs"
+                            >
+                              <RotateCcw className="mr-1 inline h-3.5 w-3.5" />
+                              {t('campaigns.restartRunBtn')}
+                            </ActionButton>
+
+                            {menuOpen && (
+                              <div className="absolute left-0 top-full z-40 mt-1.5 w-60 overflow-hidden rounded-2xl border border-[#dadde1] bg-white p-1.5 shadow-xl sm:left-auto sm:right-0">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setRerunMenuRunId(null);
+                                    setControlBusyId(`restart-${run.id}`);
+                                    try {
+                                      if (onScopedRerun) {
+                                        await onScopedRerun(run, allItems, { scope: 'all' });
+                                      } else {
+                                        await onRestartRun?.(run, antiSpam, dryRun);
+                                      }
+                                    } finally {
+                                      setControlBusyId(null);
+                                    }
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#e7f3ff] hover:text-[#1877f2]"
+                                >
+                                  <span>{t('campaigns.scopeAllTitle', { count: allItems.length })}</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={issueItems.length === 0}
+                                  onClick={async () => {
+                                    setRerunMenuRunId(null);
+                                    setControlBusyId(`restart-${run.id}`);
+                                    try {
+                                      await onScopedRerun?.(run, issueItems, { scope: 'issues' });
+                                    } finally {
+                                      setControlBusyId(null);
+                                    }
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#b45309] hover:bg-[#fffbeb] disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                  <span>{t('campaigns.scopeIssuesTitle', { count: issueItems.length })}</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRerunMenuRunId(null);
+                                    setPostRunTarget(run);
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#1b6e2d] hover:bg-[#31a24c]/10"
+                                >
+                                  <span>{t('campaigns.scopeSuspectTitle', { count: allItems.length })}</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {extensionConnected && (
                         <button
                           type="button"
@@ -865,6 +1082,25 @@ export default function CampaignsTab({
                               </ActionButton>
                             )}
 
+                            {!isActiveVideoRow && item.status === 'running' && (
+                              <ActionButton
+                                type="button"
+                                loading={controlBusyId === `stop-${run.id}`}
+                                onClick={async () => {
+                                  setControlBusyId(`stop-${run.id}`);
+                                  try {
+                                    await onStopRun?.(run.id);
+                                  } finally {
+                                    setControlBusyId(null);
+                                  }
+                                }}
+                                className="rounded-full bg-[#e41e3f] px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-[#c81835] sm:text-[11px]"
+                              >
+                                <OctagonX className="mr-1 inline h-3 w-3" />
+                                {t('campaigns.killSwitch')}
+                              </ActionButton>
+                            )}
+
                             {(item.status === 'failed' || item.status === 'skipped') && (
                               <ActionButton
                                 type="button"
@@ -1072,6 +1308,17 @@ export default function CampaignsTab({
           </div>
         </div>
       )}
+
+      <PostRunModal
+        isOpen={Boolean(postRunTarget)}
+        onClose={() => setPostRunTarget(null)}
+        run={postRunTarget ? jobRuns.find((r) => r.id === postRunTarget.id) || postRunTarget : null}
+        retryLogs={retryLogs}
+        needsReviewTabMap={needsReviewTabMap}
+        onScopedRerun={onScopedRerun}
+        onPromoteToLive={onPromoteToLive}
+        onFocusTab={onFocusReviewTab}
+      />
     </div>
   );
 }

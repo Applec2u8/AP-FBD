@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   DndContext,
   closestCenter,
@@ -27,13 +27,32 @@ import {
   AlertTriangle,
   RotateCw,
   Loader2,
+  FolderKey,
+  Globe,
 } from 'lucide-react';
+import { useI18n } from '../contexts/I18nContext';
 
-function SortableMediaItem({ item, index, total, onMove, onRemove, onRetryLocal }) {
+function SortableMediaItem({
+  item,
+  index,
+  total,
+  onMove,
+  onRemove,
+  onRetryLocal,
+  onRegrantPermission,
+}) {
+  const { t } = useI18n();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: item.id });
   const [loadError, setLoadError] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
+
+  // Reset loadError whenever a fresh resolved URL arrives (e.g. after 1-click folder regrant)
+  useEffect(() => {
+    if (item.url && !String(item.url).startsWith('local://')) {
+      setLoadError(false);
+    }
+  }, [item.url]);
 
   const style = {
     transform: CSS.Translate.toString(transform),
@@ -53,6 +72,9 @@ function SortableMediaItem({ item, index, total, onMove, onRemove, onRetryLocal 
 
   const isUnresolvedLocal =
     item.source === 'local' && (!item.url || String(item.url).startsWith('local://'));
+  const localStatus = item.local_status || null;
+  const isOriginMismatch = isUnresolvedLocal && localStatus === 'missing_origin_mismatch';
+  const isPermissionRequired = isUnresolvedLocal && localStatus === 'permission_required';
 
   const handleRetryLoad = (e) => {
     e.stopPropagation();
@@ -63,6 +85,13 @@ function SortableMediaItem({ item, index, total, onMove, onRemove, onRetryLocal 
     }
   };
 
+  const handleRegrant = (e) => {
+    e.stopPropagation();
+    if (onRegrantPermission) {
+      onRegrantPermission(item);
+    }
+  };
+
   return (
     <div
       ref={setNodeRef}
@@ -70,9 +99,13 @@ function SortableMediaItem({ item, index, total, onMove, onRemove, onRetryLocal 
       className={`group relative overflow-hidden rounded-2xl border bg-white select-none ${
         isDragging
           ? 'border-[#1877f2] opacity-95 shadow-2xl ring-2 ring-[#1877f2]/50'
-          : loadError
-            ? 'border-[#e41e3f]/40'
-            : 'border-[#dadde1]'
+          : isPermissionRequired
+            ? 'border-[#1877f2]/45'
+            : isOriginMismatch
+              ? 'border-[#d97706]/50'
+              : loadError
+                ? 'border-[#e41e3f]/40'
+                : 'border-[#dadde1]'
       }`}
     >
       {/* Cover Badge for 1st item */}
@@ -92,14 +125,14 @@ function SortableMediaItem({ item, index, total, onMove, onRemove, onRetryLocal 
       {item.uploading && (
         <div className="absolute bottom-11 left-2 z-10 inline-flex items-center gap-1 rounded-full bg-[#1877f2]/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs">
           <Loader2 className="h-2.5 w-2.5 animate-spin" />
-          กำลังอัปโหลด...
+          {t('mediaSource.uploadingBadge')}
         </div>
       )}
 
       {/* Local origin badge */}
       {!item.uploading && item.source === 'local' && (
         <div
-          title={item.origin_label || 'Local browser storage'}
+          title={item.origin_label || t('mediaSource.localFileOrigin')}
           className="absolute bottom-11 left-2 z-10 inline-flex items-center gap-1 rounded-full bg-[#1b6e2d]/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs"
         >
           Local
@@ -127,24 +160,67 @@ function SortableMediaItem({ item, index, total, onMove, onRemove, onRetryLocal 
         }`}
       >
         {loadError || !displayUrl || isUnresolvedLocal ? (
-          <div className="flex flex-col items-center justify-center gap-1.5 p-3 text-center">
-            <AlertTriangle className="h-6 w-6 text-[#e41e3f]" />
-            <p className="text-[11px] font-semibold text-[#050505]">
-              {item.type === 'video' ? 'โหลดวิดีโอไม่สำเร็จ' : 'โหลดรูปไม่สำเร็จ'}
-            </p>
-            <p className="text-[10px] text-[#65676b]">
-              {item.source === 'local'
-                ? 'ไม่พบไฟล์ Local ในเครื่องนี้ — เลือกไฟล์ใหม่'
-                : 'ตรวจสิทธิ์/401 หรือไฟล์บน MEGA'}
-            </p>
-            <button
-              type="button"
-              onClick={handleRetryLoad}
-              className="mt-1 inline-flex items-center gap-1 rounded-full border border-[#1877f2] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#1877f2] hover:bg-[#e7f3ff]"
-            >
-              <RotateCw className="h-3 w-3" />
-              ลองโหลดใหม่
-            </button>
+          <div className="flex flex-col items-center justify-center gap-1.5 p-2.5 text-center">
+            {isPermissionRequired ? (
+              <>
+                <FolderKey className="h-6 w-6 text-[#1877f2]" />
+                <p className="text-[11px] font-semibold leading-tight text-[#050505]">
+                  {t('mediaSource.permissionRequiredTitle')}
+                </p>
+                <p className="text-[10px] leading-snug text-[#65676b]">
+                  {t('mediaSource.permissionRequiredShort')}
+                </p>
+                <button
+                  type="button"
+                  onClick={handleRegrant}
+                  className="mt-1 inline-flex items-center gap-1 rounded-full bg-[#1877f2] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#166fe5]"
+                >
+                  <FolderKey className="h-3 w-3" />
+                  {t('mediaSource.retryBtn')}
+                </button>
+              </>
+            ) : isOriginMismatch ? (
+              <>
+                <Globe className="h-6 w-6 text-[#d97706]" />
+                <p className="text-[11px] font-semibold leading-tight text-[#050505]">
+                  {t('mediaSource.originMismatchShort', {
+                    origin: item.saved_origin || 'other origin',
+                  })}
+                </p>
+                <button
+                  type="button"
+                  onClick={handleRetryLoad}
+                  className="mt-1 inline-flex items-center gap-1 rounded-full border border-[#d97706] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#b45309] hover:bg-[#fef3c7]"
+                >
+                  <RotateCw className="h-3 w-3" />
+                  {t('mediaSource.retryBtn')}
+                </button>
+              </>
+            ) : (
+              <>
+                <AlertTriangle className="h-6 w-6 text-[#e41e3f]" />
+                <p className="text-[11px] font-semibold leading-tight text-[#050505]">
+                  {item.source === 'local'
+                    ? t('mediaSource.fileDeletedTitle')
+                    : item.type === 'video'
+                      ? t('mediaSource.loadVideoFailed')
+                      : t('mediaSource.loadImageFailed')}
+                </p>
+                <p className="text-[10px] leading-snug text-[#65676b]">
+                  {item.source === 'local'
+                    ? t('mediaSource.fileDeletedShort')
+                    : t('mediaSource.cloudErrorShort')}
+                </p>
+                <button
+                  type="button"
+                  onClick={handleRetryLoad}
+                  className="mt-1 inline-flex items-center gap-1 rounded-full border border-[#1877f2] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#1877f2] hover:bg-[#e7f3ff]"
+                >
+                  <RotateCw className="h-3 w-3" />
+                  {t('mediaSource.retryBtn')}
+                </button>
+              </>
+            )}
           </div>
         ) : item.type === 'video' ? (
           <video
@@ -211,7 +287,12 @@ function SortableMediaItem({ item, index, total, onMove, onRemove, onRetryLocal 
   );
 }
 
-export default function MediaSortableGrid({ media, onChange, onRetryLocal }) {
+export default function MediaSortableGrid({
+  media,
+  onChange,
+  onRetryLocal,
+  onRegrantPermission,
+}) {
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 120, tolerance: 8 } }),
@@ -263,6 +344,7 @@ export default function MediaSortableGrid({ media, onChange, onRetryLocal }) {
               onMove={handleMove}
               onRemove={handleRemove}
               onRetryLocal={onRetryLocal}
+              onRegrantPermission={onRegrantPermission}
             />
           ))}
         </div>

@@ -272,14 +272,14 @@ function RelayRuleCard({
           </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {/* Settings & Toggle Controls Row (single clean row) */}
+        <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 sm:w-auto sm:flex-wrap sm:justify-end sm:gap-2 sm:overflow-visible sm:pb-0">
           <ActionButton
             type="button"
             loading={busyAction === 'dryrun'}
             progressText={t('relay.switching')}
             onClick={handleToggleDryRun}
-            className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${
+            className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-[11px] font-semibold sm:px-3 sm:text-xs ${
               isDryRun
                 ? 'border-[#f5b914]/60 bg-[#f5b914]/15 text-[#7a5400] hover:bg-[#f5b914]/25'
                 : 'border-[#31a24c]/50 bg-[#31a24c]/15 text-[#1b6e2d] hover:bg-[#31a24c]/25'
@@ -291,39 +291,15 @@ function RelayRuleCard({
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-[11px] font-semibold transition sm:px-3 sm:text-xs ${
               expanded
                 ? 'border-[#1877f2] bg-[#e7f3ff] text-[#1877f2]'
                 : 'border-[#dadde1] bg-white text-[#050505] hover:bg-[#f0f2f5]'
             }`}
           >
-            <Settings className="h-3.5 w-3.5" />
+            <Settings className="h-3.5 w-3.5 shrink-0" />
             <span>{t('relay.settingsBtn')}</span>
           </button>
-
-          <ActionButton
-            type="button"
-            loading={busyAction === 'run' || isRuleRunning}
-            disabled={busyAction === 'run' || isRuleRunning}
-            progressText={isRuleRunning ? t('relay.runningInProgress') : t('relay.sending')}
-            onClick={async () => {
-              if (isRuleRunning) return;
-              setBusyAction('run');
-              try {
-                await onRunRuleNow({ ...rule, anti_spam: ruleConfig });
-              } finally {
-                setBusyAction(null);
-              }
-            }}
-            className={`rounded-full px-3.5 py-1.5 text-xs font-semibold text-white ${
-              isRuleRunning
-                ? 'bg-[#1877f2]/80'
-                : 'bg-[#1877f2] hover:bg-[#166fe5]'
-            }`}
-          >
-            <Play className="mr-1 inline h-3.5 w-3.5" />
-            {t('relay.runNowBtn')}
-          </ActionButton>
 
           <ActionButton
             type="button"
@@ -343,13 +319,13 @@ function RelayRuleCard({
                 setBusyAction(null);
               }
             }}
-            className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+            className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1.5 text-[11px] font-semibold sm:px-3 sm:text-xs ${
               rule.enabled
                 ? 'bg-[#31a24c]/15 text-[#31a24c]'
                 : 'bg-[#f0f2f5] text-[#65676b]'
             }`}
           >
-            <Power className="mr-1 inline h-3.5 w-3.5" />
+            <Power className="mr-1 inline h-3.5 w-3.5 shrink-0" />
             {rule.enabled ? t('relay.enabled') : t('relay.disabled')}
           </ActionButton>
 
@@ -370,11 +346,38 @@ function RelayRuleCard({
                 setBusyAction(null);
               }
             }}
-            className="rounded-full p-1.5 text-[#65676b] hover:bg-[#e41e3f]/10 hover:text-[#e41e3f]"
+            className="ml-auto shrink-0 rounded-full p-1.5 text-[#65676b] hover:bg-[#e41e3f]/10 hover:text-[#e41e3f] sm:ml-0"
           >
             <Trash2 className="h-4 w-4" />
           </ActionButton>
         </div>
+      </div>
+
+      {/* Dedicated Primary Action Bar (Full-width bottom CTA on Mobile/Side Panel) */}
+      <div className="border-t border-[#dadde1]/70 bg-[#f8faff] px-3 py-2.5 sm:flex sm:justify-end sm:px-4">
+        <ActionButton
+          type="button"
+          loading={busyAction === 'run' || isRuleRunning}
+          disabled={busyAction === 'run' || isRuleRunning}
+          progressText={isRuleRunning ? t('relay.runningInProgress') : t('relay.sending')}
+          onClick={async () => {
+            if (isRuleRunning) return;
+            setBusyAction('run');
+            try {
+              await onRunRuleNow({ ...rule, anti_spam: ruleConfig });
+            } finally {
+              setBusyAction(null);
+            }
+          }}
+          className={`flex w-full items-center justify-center rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-xs transition sm:w-auto sm:rounded-full sm:px-5 sm:py-2 ${
+            isRuleRunning
+              ? 'bg-[#1877f2]/80'
+              : 'bg-[#1877f2] hover:bg-[#166fe5] active:scale-[0.99]'
+          }`}
+        >
+          <Play className="mr-1.5 inline h-3.5 w-3.5 fill-current" />
+          {t('relay.runNowBtn')}
+        </ActionButton>
       </div>
 
       {/* Settings: Desktop inline accordion, Mobile slide-up bottom sheet */}

@@ -276,10 +276,10 @@ async function saveTrackedTabs(list) {
   await chrome.storage.local.set({ [OPENED_TABS_KEY]: list });
 }
 
-async function recordOpenedTab({ tabId, groupUrl, runId, scopeKey }) {
+async function recordOpenedTab({ tabId, itemId = null, groupUrl, runId, scopeKey }) {
   const list = await getTrackedTabs();
   const filtered = list.filter((t) => t.tabId !== tabId);
-  filtered.push({ tabId, groupUrl, runId, scopeKey, createdAt: Date.now() });
+  filtered.push({ tabId, itemId, groupUrl, runId, scopeKey, createdAt: Date.now() });
   await saveTrackedTabs(filtered);
 }
 
@@ -360,11 +360,32 @@ async function waitForTabComplete(tabId, timeoutMs = 25000) {
   });
 }
 
+async function sendExecuteWithInjectFallback(tabId, message) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (msg.includes('Receiving end does not exist') || msg.includes('Could not establish connection')) {
+      // Tab predates extension reload — inject content.js fresh and retry once!
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content.js'],
+      });
+      await sleep(300);
+      return await chrome.tabs.sendMessage(tabId, message);
+    }
+    throw err;
+  }
+}
+
 async function processQueue(job, dashboardTabId, preferredWindowId = null) {
   const {
     runId,
     scopeKey = `run:${runId}`,
     isRetry = false,
+    promoteLive = false,
+    reuseOpenTabs = false,
+    preserveExistingTabs = false,
     locale = 'th',
     items = [],
     antiSpam = {},
@@ -412,18 +433,20 @@ async function processQueue(job, dashboardTabId, preferredWindowId = null) {
     console.warn('[AP-FBD] storage.local metadata save skipped:', storageErr?.message);
   }
 
-  // Recycle old tabs ONLY for the same template/rule/retry group_url before opening new ones
+  // Recycle old tabs ONLY when starting a fresh full run (never on promote/reuse/preserveExistingTabs)
   const targetUrls = new Set(items.map((it) => it.group_url));
-  if (isRetry) {
-    await closeTabsMatching(
-      (entry) =>
-        (entry.scopeKey === scopeKey || entry.runId === runId) &&
-        targetUrls.has(entry.groupUrl)
-    );
-  } else {
-    await closeTabsMatching(
-      (entry) => entry.scopeKey === scopeKey && targetUrls.has(entry.groupUrl)
-    );
+  if (!promoteLive && !reuseOpenTabs && !preserveExistingTabs) {
+    if (isRetry) {
+      await closeTabsMatching(
+        (entry) =>
+          (entry.scopeKey === scopeKey || entry.runId === runId) &&
+          targetUrls.has(entry.groupUrl)
+      );
+    } else {
+      await closeTabsMatching(
+        (entry) => entry.scopeKey === scopeKey && targetUrls.has(entry.groupUrl)
+      );
+    }
   }
 
   const antiSpamEnabled = antiSpam.enabled !== false;
@@ -435,6 +458,7 @@ async function processQueue(job, dashboardTabId, preferredWindowId = null) {
     ? Number(antiSpam.killSwitchMaxFailures || 3)
     : Number.MAX_SAFE_INTEGER;
 
+  const usedPromoteTabIds = new Set();
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
 
@@ -474,21 +498,162 @@ async function processQueue(job, dashboardTabId, preferredWindowId = null) {
     const itemIsVideo = isVideoItem(item);
 
     try {
-      // Open group tab inside the MAIN Chrome window alongside the Side Panel
-      const createdTab = await getOrCreateMainWindowTab(item.group_url, preferredWindowId);
-      const groupTabId = createdTab.id;
-      await recordOpenedTab({
-        tabId: groupTabId,
-        groupUrl: item.group_url,
-        runId,
-        scopeKey,
-      });
+      let groupTabId = null;
+      let groupWindowId = preferredWindowId || activeDashboardWindowId || null;
+      let reusedExisting = false;
+
+      if (promoteLive || reuseOpenTabs) {
+        const tracked = await getTrackedTabs();
+        const normUrl = (u) => String(u || '').replace(/\/+$/, '').toLowerCase();
+        const targetNorm = normUrl(item.group_url);
+
+        // 0) Exact match by ACTUAL composer dialog text across open Chrome tabs for this group URL
+        if (item.rendered_text) {
+          try {
+            const openFbTabs = await chrome.tabs.query({
+              url: ['*://*.facebook.com/groups/*'],
+            });
+            const candidates = openFbTabs.filter(
+              (t) =>
+                t.id &&
+                !usedPromoteTabIds.has(t.id) &&
+                normUrl(t.url).startsWith(targetNorm)
+            );
+            const matchedByText = await findBestMatchingOpenTab({
+              candidateTabs: candidates,
+              renderedText: item.rendered_text,
+            });
+            if (matchedByText?.id) {
+              groupTabId = matchedByText.id;
+              groupWindowId = matchedByText.windowId || groupWindowId;
+              reusedExisting = true;
+              usedPromoteTabIds.add(matchedByText.id);
+              await recordOpenedTab({
+                tabId: matchedByText.id,
+                itemId: item.id,
+                groupUrl: item.group_url,
+                runId,
+                scopeKey,
+              });
+              if (matchedByText.windowId) {
+                await chrome.windows.update(matchedByText.windowId, { focused: true }).catch(() => {});
+              }
+              await chrome.tabs.update(matchedByText.id, { active: true });
+            }
+          } catch {
+            // ignore text scan error and fall back to tracked tabId matching
+          }
+        }
+
+        // 1) Exact match by itemId (distinguishes multiple templates on the same group!)
+        let match = groupTabId
+          ? null
+          : tracked.find(
+              (entry) =>
+                entry.itemId &&
+                item.id &&
+                entry.itemId === item.id &&
+                !usedPromoteTabIds.has(entry.tabId)
+            );
+        // 2) Fallback match by runId + groupUrl
+        if (!groupTabId && !match) {
+          match = tracked.find(
+            (entry) =>
+              entry.runId === runId &&
+              normUrl(entry.groupUrl) === targetNorm &&
+              !usedPromoteTabIds.has(entry.tabId)
+          );
+        }
+        // 3) Fallback match by groupUrl only
+        if (!groupTabId && !match) {
+          match = tracked.find(
+            (entry) =>
+              normUrl(entry.groupUrl) === targetNorm &&
+              !usedPromoteTabIds.has(entry.tabId)
+          );
+        }
+
+        if (match?.tabId) {
+          try {
+            const existing = await chrome.tabs.get(match.tabId);
+            if (existing?.id) {
+              groupTabId = existing.id;
+              groupWindowId = existing.windowId || groupWindowId;
+              reusedExisting = true;
+              usedPromoteTabIds.add(existing.id);
+              if (existing.windowId) {
+                await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+              }
+              await chrome.tabs.update(existing.id, { active: true });
+            }
+          } catch {
+            // Tab was closed
+          }
+        }
+
+        // 4) Last-resort fallback: scan currently open Chrome Facebook group tabs
+        if (!groupTabId) {
+          try {
+            const openFbTabs = await chrome.tabs.query({
+              url: ['*://*.facebook.com/groups/*'],
+            });
+            const foundOpen = openFbTabs.find(
+              (t) =>
+                t.id &&
+                !usedPromoteTabIds.has(t.id) &&
+                normUrl(t.url).startsWith(targetNorm)
+            );
+            if (foundOpen?.id) {
+              groupTabId = foundOpen.id;
+              groupWindowId = foundOpen.windowId || groupWindowId;
+              reusedExisting = true;
+              usedPromoteTabIds.add(foundOpen.id);
+              if (foundOpen.windowId) {
+                await chrome.windows.update(foundOpen.windowId, { focused: true }).catch(() => {});
+              }
+              await chrome.tabs.update(foundOpen.id, { active: true });
+            }
+          } catch {
+            // ignore query error
+          }
+        }
+
+        // For Promote to Live: NEVER open a brand-new tab & reload when no prepared tab exists — skip cleanly!
+        if (!groupTabId && promoteLive) {
+          await notifyDashboard(dashboardTabId, {
+            runId,
+            itemId: item.id,
+            requestId: item.requestId || job.requestId,
+            itemStatus: 'failed',
+            needsReview: true,
+            groupUrl: item.group_url,
+            groupLabel: item.group_label,
+            mediaKind: item.media_kind || (itemIsVideo ? 'video' : 'image'),
+            errorNote: 'ready_tab_closed',
+          });
+          continue;
+        }
+      }
+
+      if (!groupTabId) {
+        // Open group tab inside the MAIN Chrome window alongside the Side Panel
+        const createdTab = await getOrCreateMainWindowTab(item.group_url, preferredWindowId);
+        groupTabId = createdTab.id;
+        groupWindowId = createdTab.windowId || groupWindowId;
+        await recordOpenedTab({
+          tabId: groupTabId,
+          itemId: item.id,
+          groupUrl: item.group_url,
+          runId,
+          scopeKey,
+        });
+      }
 
       if (itemIsVideo) {
         activeVideoGuardState = {
           active: true,
           tabId: groupTabId,
-          windowId: createdTab.windowId || preferredWindowId || activeDashboardWindowId || null,
+          windowId: groupWindowId,
           runId,
           itemId: item.id,
           requestId: item.requestId || job.requestId,
@@ -501,8 +666,24 @@ async function processQueue(job, dashboardTabId, preferredWindowId = null) {
         clearVideoGuardState();
       }
 
-      await waitForTabComplete(groupTabId);
-      await sleep(2500); // Allow React DOM inside Facebook Group to hydrate
+      if (reusedExisting) {
+        await sleep(500);
+      } else {
+        await waitForTabComplete(groupTabId);
+        await sleep(2500); // Allow React DOM inside Facebook Group to hydrate
+      }
+
+      if (controlState.stopped) {
+        await notifyDashboard(dashboardTabId, {
+          runId,
+          runStatus: 'stopped',
+          itemId: item.id,
+          requestId: item.requestId || job.requestId,
+          itemStatus: 'skipped',
+          errorNote: 'stopped_by_user',
+        });
+        break;
+      }
 
       if (activeVideoGuardState.forceStopped || activeVideoGuardState.tabSwitched) {
         throw new Error(
@@ -510,13 +691,14 @@ async function processQueue(job, dashboardTabId, preferredWindowId = null) {
         );
       }
 
-      const result = await chrome.tabs.sendMessage(groupTabId, {
+      const result = await sendExecuteWithInjectFallback(groupTabId, {
         type: 'EXECUTE_GROUP_POST',
         payload: {
           renderedText: item.rendered_text,
           media: item.media || [],
           mediaSource: item.mediaSource || job.mediaSource || 'local',
           hasVideo: itemIsVideo,
+          submitExistingOnly: Boolean(reusedExisting && promoteLive),
           locale,
           auth: job.auth || null,
           dryRun: item.dryRun !== undefined ? Boolean(item.dryRun) : Boolean(dryRun),
@@ -537,6 +719,7 @@ async function processQueue(job, dashboardTabId, preferredWindowId = null) {
       }
 
       if (activeVideoGuardState.tabSwitched) {
+        controlState.stopped = true;
         break;
       }
 
@@ -560,13 +743,33 @@ async function processQueue(job, dashboardTabId, preferredWindowId = null) {
           itemId: item.id,
           requestId: item.requestId || job.requestId,
           itemStatus: 'success',
+          tabId: groupTabId,
+          groupUrl: item.group_url,
+          groupLabel: item.group_label,
+          mediaKind: item.media_kind || (itemIsVideo ? 'video' : 'image'),
           errorNote: result.dryRun ? msg.dryRun : '',
+        });
+      } else if (result?.needsReview) {
+        // Multi-Signal Readiness Gate failed -> do NOT force-click Submit; send to Needs Review Jump List!
+        await notifyDashboard(dashboardTabId, {
+          runId,
+          itemId: item.id,
+          requestId: item.requestId || job.requestId,
+          itemStatus: 'failed',
+          needsReview: true,
+          tabId: groupTabId,
+          groupUrl: item.group_url,
+          groupLabel: item.group_label,
+          mediaKind: item.media_kind || (itemIsVideo ? 'video' : 'image'),
+          errorNote: result.error || 'readiness_timeout',
+          signals: result.signals || null,
         });
       } else {
         throw new Error(result?.error || msg.noComposer);
       }
     } catch (err) {
       if (activeVideoGuardState.tabSwitched) {
+        controlState.stopped = true;
         break;
       }
       controlState.consecutiveFailures += 1;
@@ -672,8 +875,183 @@ async function releaseAllActiveGuardsAndLocks(runId = null) {
   }
 }
 
+function normalizeMatchText(raw) {
+  return String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function buildTextSignature(renderedText) {
+  const norm = normalizeMatchText(renderedText);
+  if (!norm) return '';
+  // Use up to 3 distinctive fragments (unique numbers/codes + start/end) to match the exact composer tab
+  return norm;
+}
+
+async function readComposerTextFromTab(tabId) {
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]'));
+        for (const dlg of dialogs) {
+          const tb = dlg.querySelector('div[role="textbox"][contenteditable="true"]');
+          if (tb) {
+            return (tb.innerText || tb.textContent || '').trim();
+          }
+        }
+        return '';
+      },
+    });
+    return normalizeMatchText(results?.[0]?.result || '');
+  } catch {
+    return '';
+  }
+}
+
+function scoreTextMatch(composerText, targetText) {
+  if (!composerText || !targetText) return 0;
+  if (composerText === targetText) return 100;
+  if (composerText.includes(targetText) || targetText.includes(composerText)) return 90;
+
+  // Match distinctive tokens (4+ char numbers/hashtags/words like "7147", "7378", "#two", "#test")
+  const targetTokens = Array.from(
+    new Set(
+      targetText
+        .split(/\s+/)
+        .map((w) => w.replace(/^[.,!?:;()]+|[.,!?:;()]+$/g, ''))
+        .filter((w) => w.length >= 3)
+    )
+  );
+  if (targetTokens.length === 0) return 0;
+  let hits = 0;
+  let uniqueNumberBonus = 0;
+  for (const tok of targetTokens) {
+    if (composerText.includes(tok)) {
+      hits += 1;
+      if (/^\d{3,}$/.test(tok)) uniqueNumberBonus += 2;
+    }
+  }
+  return Math.round(((hits + uniqueNumberBonus) / (targetTokens.length + uniqueNumberBonus)) * 85);
+}
+
+async function findBestMatchingOpenTab({ candidateTabs, renderedText }) {
+  if (!Array.isArray(candidateTabs) || candidateTabs.length === 0) return null;
+  if (candidateTabs.length === 1 && !renderedText) return candidateTabs[0];
+
+  const targetSig = buildTextSignature(renderedText);
+  if (!targetSig) return candidateTabs[0];
+
+  let bestTab = null;
+  let bestScore = 0;
+  for (const tab of candidateTabs) {
+    if (!tab?.id) continue;
+    const composerText = await readComposerTextFromTab(tab.id);
+    const score = scoreTextMatch(composerText, targetSig);
+    if (score > bestScore) {
+      bestScore = score;
+      bestTab = tab;
+    }
+  }
+  return bestScore >= 40 ? bestTab : null;
+}
+
 async function handleControlCommand(payload) {
-  const { command, runId, itemId } = payload || {};
+  const {
+    command,
+    runId,
+    itemId,
+    tabId,
+    groupUrl,
+    renderedText = '',
+    allowReopen = false,
+  } = payload || {};
+  if (command === 'focus_tab') {
+    const normUrl = (u) => String(u || '').replace(/\/+$/, '').toLowerCase();
+    const targetNorm = normUrl(groupUrl);
+    const tracked = await getTrackedTabs();
+
+    const focusTabObj = async (t) => {
+      if (t.windowId) {
+        await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
+      }
+      await chrome.tabs.update(t.id, { active: true });
+      return { ok: true, focused: true, tabId: t.id };
+    };
+
+    // Collect ALL currently open Chrome Facebook group tabs matching this URL
+    let matchingOpenTabs = [];
+    if (targetNorm) {
+      try {
+        const openTabs = await chrome.tabs.query({
+          url: ['*://*.facebook.com/groups/*'],
+        });
+        matchingOpenTabs = openTabs.filter(
+          (t) => t.id && normUrl(t.url).startsWith(targetNorm)
+        );
+      } catch {
+        // ignore query errors
+      }
+    }
+
+    // 1) If we have renderedText AND matching open tabs, match by ACTUAL composer dialog content!
+    //    This guarantees multiple templates targeting the SAME Facebook group ALWAYS jump to the exact right tab.
+    if (renderedText && matchingOpenTabs.length > 0) {
+      const exactByText = await findBestMatchingOpenTab({
+        candidateTabs: matchingOpenTabs,
+        renderedText,
+      });
+      if (exactByText?.id) {
+        if (itemId) {
+          await recordOpenedTab({
+            tabId: exactByText.id,
+            itemId,
+            groupUrl,
+            runId,
+            scopeKey: runId ? `run:${runId}` : 'manual',
+          });
+        }
+        return await focusTabObj(exactByText);
+      }
+    }
+
+    // 2) Try exact tracked match by itemId
+    let targetTabId = tabId ? Number(tabId) : null;
+    if (!targetTabId && itemId) {
+      const byItem = tracked.find((entry) => entry.itemId === itemId);
+      if (byItem?.tabId) targetTabId = Number(byItem.tabId);
+    }
+
+    // 3) Try focusing the explicit targetTabId if still alive
+    if (targetTabId) {
+      try {
+        const existing = await chrome.tabs.get(targetTabId);
+        if (existing?.id) {
+          return await focusTabObj(existing);
+        }
+      } catch {
+        // Tab was closed
+      }
+    }
+
+    // 4) Fallback: pick matching open tab (avoiding jumping blindly to a tab with a different itemId)
+    if (matchingOpenTabs.length > 0) {
+      const unassigned = matchingOpenTabs.find((t) => {
+        const rec = tracked.find((e) => e.tabId === t.id);
+        return !rec?.itemId || rec.itemId === itemId;
+      });
+      return await focusTabObj(unassigned || matchingOpenTabs[0]);
+    }
+
+    // 5) Only create a new tab if explicitly requested (allowReopen === true)
+    if (allowReopen && groupUrl) {
+      const reopened = await getOrCreateMainWindowTab(groupUrl);
+      return { ok: true, reopened: true, tabId: reopened?.id || null };
+    }
+    return { ok: false, error: 'tab_not_open' };
+  }
+
   if (command === 'close_tabs' && runId) {
     await closeTabsMatching((entry) => entry.runId === runId);
     return;
@@ -781,6 +1159,7 @@ async function processGroupNameSync(payload, dashboardTabId) {
     }
   };
 
+  const usedPromoteTabIds = new Set();
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     let tempTabId = null;

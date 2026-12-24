@@ -147,6 +147,19 @@ export function useExtensionBridge(onExtensionJobEvent, onGroupNameEvent) {
     );
   }, []);
 
+  const focusOrOpenTab = useCallback(
+    ({ runId, tabId, itemId, groupUrl, renderedText = '', allowReopen = false }) => {
+      sendControlCommand('focus_tab', runId || null, {
+        tabId,
+        itemId,
+        groupUrl,
+        renderedText,
+        allowReopen,
+      });
+    },
+    [sendControlCommand]
+  );
+
   return {
     connected,
     extensionVersion,
@@ -157,5 +170,6 @@ export function useExtensionBridge(onExtensionJobEvent, onGroupNameEvent) {
     dispatchQueueToExtension,
     sendControlCommand,
     syncGroupNamesViaExtension,
+    focusOrOpenTab,
   };
 }

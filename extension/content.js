@@ -610,6 +610,228 @@ function releaseVideoPageGuard() {
   }
 }
 
+function detectActiveUploadIndicators(dialog) {
+  if (!dialog) return false;
+  const progressBars = dialog.querySelectorAll('[role="progressbar"], [aria-busy="true"]');
+  for (const el of progressBars) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      return true;
+    }
+  }
+  const text = String(dialog.innerText || '').toLowerCase();
+  const busyKeywords = [
+    'กำลังอัปโหลด',
+    'กำลังประมวลผล',
+    'กำลังเตรียมวิดีโอ',
+    'uploading',
+    'processing',
+    'preparing video',
+    'almost ready',
+    'ກຳລັງອັບໂຫຼດ',
+    'ກຳລັງປະມວນຜົນ',
+  ];
+  if (busyKeywords.some((kw) => text.includes(kw))) {
+    return true;
+  }
+  // Check for upload percentage text like "45%" / "99%"
+  if (/(?:upload|process|อัปโหลด|ประมวลผล|ອັບໂຫຼດ)[^\n]{0,24}\b\d{1,3}%|\b\d{1,2}%\s*(?:complete|เสร็จ|uploaded)/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+function inspectMediaPreviews(dialog, mediaList) {
+  const expectedCount = Array.isArray(mediaList) ? mediaList.length : 0;
+  const expectsVideo = (mediaList || []).some(
+    (m) =>
+      String(m?.type || '').toLowerCase() === 'video' ||
+      String(m?.mimeType || '').toLowerCase().startsWith('video/') ||
+      /\.(mp4|mov|webm|mkv|m4v|avi)(\?|#|$)/i.test(`${m?.name || ''} ${m?.url || ''}`)
+  );
+
+  // Exclude small UI icons/avatars by checking reasonable preview size or blob: src
+  const videos = Array.from(dialog.querySelectorAll('video')).filter((v) => {
+    const src = String(v.getAttribute('src') || v.currentSrc || '');
+    const rect = v.getBoundingClientRect();
+    return src.startsWith('blob:') || src.includes('fbcdn') || rect.width >= 60 || v.readyState >= 1;
+  });
+
+  const images = Array.from(dialog.querySelectorAll('img')).filter((img) => {
+    const src = String(img.getAttribute('src') || img.currentSrc || '');
+    const rect = img.getBoundingClientRect();
+    if (rect.width > 0 && rect.width < 56 && rect.height < 56) return false;
+    return src.startsWith('blob:') || (img.complete && img.naturalWidth >= 100 && src.includes('fbcdn'));
+  });
+
+  const removeBtns = Array.from(
+    dialog.querySelectorAll(
+      '[aria-label*="ลบ" i], [aria-label*="Remove" i], [aria-label*="แก้ไข" i], [aria-label*="Edit" i]'
+    )
+  ).filter((btn) => {
+    const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+    return !label.includes('ปิด') && !label.includes('close');
+  });
+
+  const renderedCount = Math.max(videos.length + images.length, removeBtns.length);
+  const countOk = expectedCount === 0 || renderedCount >= expectedCount;
+  const hasVideoIdentity =
+    !expectsVideo ||
+    videos.length > 0 ||
+    images.length > 0 ||
+    removeBtns.length > 0; // FB sometimes renders video poster card with Edit/Remove controls
+  const hasAnyRealIdentity =
+    expectedCount === 0 ||
+    videos.some((v) => v.readyState >= 1 || String(v.getAttribute('src') || '').startsWith('blob:') || v.videoWidth > 0) ||
+    images.some((img) => img.complete && img.naturalWidth > 0) ||
+    removeBtns.length > 0;
+
+  return {
+    expectedCount,
+    renderedCount,
+    videosCount: videos.length,
+    imagesCount: images.length,
+    countOk,
+    hasRealMediaIdentity: hasVideoIdentity && hasAnyRealIdentity,
+  };
+}
+
+function findDialogSubmitButton(dialog) {
+  for (const sel of FB_SELECTORS.submitButtons) {
+    const candidate = dialog.querySelector(sel);
+    if (candidate && !isBlockedElement(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function isSubmitButtonEnabled(btn) {
+  if (!btn) return false;
+  return (
+    !btn.disabled &&
+    btn.getAttribute('aria-disabled') !== 'true' &&
+    btn.getAttribute('tabindex') !== '-1'
+  );
+}
+
+/**
+ * Multi-Signal Readiness Gate (for Live mode & video/mixed queues)
+ * Refuses to click Submit until ALL 4 signals pass stably for 2 consecutive checks.
+ * Returns { ok: true, submitBtn } or { ok: false, needsReview: true, reason, signals }.
+ */
+async function waitForMultiSignalReadiness(dialog, mediaList, isVideoQueue, locale = 'th') {
+  const maxSeconds = isVideoQueue ? 90 : 30;
+  const maxPolls = maxSeconds * 2; // 500ms per poll
+  let stableStreak = 0;
+  let lastSnapshot = null;
+
+  // Lightweight live status pill on the Facebook tab so the user ALWAYS sees what's happening + can Stop!
+  let statusPill = document.getElementById('ap-fbd-readiness-pill');
+  if (!statusPill) {
+    statusPill = document.createElement('div');
+    statusPill.id = 'ap-fbd-readiness-pill';
+    statusPill.style.cssText =
+      'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483645;display:flex;align-items:center;gap:10px;padding:9px 16px;border-radius:999px;background:#0f172a;color:#fff;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:600;box-shadow:0 12px 32px rgba(0,0,0,0.4);border:1px solid rgba(255,255,255,0.18);';
+    const textSpan = document.createElement('span');
+    textSpan.id = 'ap-fbd-readiness-text';
+    const stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.textContent = locale === 'en' ? 'Stop' : locale === 'lo' ? 'ຢຸດ' : 'หยุด';
+    stopBtn.style.cssText =
+      'border:none;border-radius:999px;background:#e41e3f;color:#fff;font-size:11px;font-weight:700;padding:4px 11px;cursor:pointer;white-space:nowrap;';
+    stopBtn.addEventListener('click', (evt) => {
+      evt.preventDefault();
+      evt.stopPropagation();
+      videoGuardForceStopped = true;
+      try {
+        chrome.runtime.sendMessage({ type: 'FORCE_STOP_VIDEO_GUARD' });
+      } catch {
+        // ignore
+      }
+      statusPill?.remove();
+    });
+    statusPill.appendChild(textSpan);
+    statusPill.appendChild(stopBtn);
+    document.body.appendChild(statusPill);
+  }
+  const textEl = document.getElementById('ap-fbd-readiness-text');
+
+  try {
+    for (let i = 0; i < maxPolls; i++) {
+      if (videoGuardForceStopped) {
+        return { ok: false, forceStopped: true, reason: 'video_guard_force_stopped' };
+      }
+      if (!document.body.contains(dialog)) {
+        return { ok: false, needsReview: true, reason: 'composer_dialog_closed_unexpectedly' };
+      }
+
+      const preview = inspectMediaPreviews(dialog, mediaList);
+      const uploading = detectActiveUploadIndicators(dialog);
+      const submitBtn = findDialogSubmitButton(dialog);
+      const submitReady = isSubmitButtonEnabled(submitBtn);
+
+      lastSnapshot = {
+        ...preview,
+        uploading,
+        submitReady,
+      };
+
+      const elapsedSec = Math.floor(i / 2);
+      if (textEl) {
+        const prefix =
+          locale === 'en'
+            ? 'AP-FBD checking readiness'
+            : locale === 'lo'
+              ? 'AP-FBD ກຳລັງກວດຄວາມພ້ອມ'
+              : 'AP-FBD กำลังตรวจสอบความพร้อมก่อนโพสต์';
+        textEl.textContent = `${prefix}... ${elapsedSec}s [${preview.countOk ? '✓' : '…'} สื่อ ${!uploading ? '✓' : '…'} อัปโหลด ${submitReady ? '✓' : '…'} ปุ่มโพสต์]`;
+      }
+
+      const allReady =
+        preview.countOk &&
+        !uploading &&
+        preview.hasRealMediaIdentity &&
+        submitReady;
+
+      if (allReady) {
+        stableStreak += 1;
+        if (stableStreak >= 2) {
+          debugLog('Multi-Signal Readiness Gate PASSED', lastSnapshot);
+          return { ok: true, submitBtn, signals: lastSnapshot };
+        }
+      } else {
+        stableStreak = 0;
+      }
+
+      await sleep(500);
+    }
+  } finally {
+    statusPill?.remove();
+  }
+
+  let reason = 'readiness_timeout';
+  if (lastSnapshot) {
+    if (lastSnapshot.uploading) {
+      reason = 'media_still_processing';
+    } else if (!lastSnapshot.countOk) {
+      reason = 'media_count_mismatch';
+    } else if (!lastSnapshot.hasRealMediaIdentity) {
+      reason = 'media_preview_missing';
+    } else if (!lastSnapshot.submitReady) {
+      reason = 'submit_button_disabled';
+    }
+  }
+
+  debugLog('Multi-Signal Readiness Gate FAILED -> needs_review', { reason, lastSnapshot });
+  return {
+    ok: false,
+    needsReview: true,
+    reason,
+    signals: lastSnapshot,
+  };
+}
+
 async function handleExecuteGroupPost(payload) {
   const {
     renderedText,
@@ -619,6 +841,7 @@ async function handleExecuteGroupPost(payload) {
     media = [],
     mediaSource = 'local',
     hasVideo = false,
+    submitExistingOnly = false,
     locale = 'th',
     auth = null,
     dryRun,
@@ -649,52 +872,102 @@ async function handleExecuteGroupPost(payload) {
   let { dialog, textbox } = findActiveComposerDialog();
   let triedSelectors = [];
 
-  if (!dialog || !textbox) {
-    const found = findGroupComposerTrigger();
-    triedSelectors = found.triedSelectors;
+  // Promote-to-Live fast path: use the ALREADY-PREPARED Composer Dialog without wiping text or re-uploading media!
+  // If the user closed the dialog with X, Facebook still keeps the draft — click the composer trigger once to reopen & verify it.
+  if (submitExistingOnly) {
+    if (!dialog || !textbox) {
+      const found = findGroupComposerTrigger();
+      if (found.element) {
+        debugLog('Reopening minimized Facebook composer draft for Promote-to-Live', {
+          ariaLabel: found.element.getAttribute('aria-label'),
+          text: (found.element.innerText || '').trim(),
+        });
+        found.element.click();
+        for (let attempt = 0; attempt < 8; attempt++) {
+          await sleep(450);
+          const active = findActiveComposerDialog();
+          if (active.dialog && active.textbox) {
+            dialog = active.dialog;
+            textbox = active.textbox;
+            break;
+          }
+        }
+      }
+    }
 
-    if (!found.element) {
+    if (!dialog || !textbox) {
       return {
         ok: false,
-        error: `composer_not_found (checked: ${triedSelectors.join(' | ')})`,
+        needsReview: true,
+        error: 'composer_not_open_in_ready_tab',
       };
     }
 
-    debugLog('Clicking Composer Trigger', {
-      tag: found.element.tagName,
-      ariaLabel: found.element.getAttribute('aria-label'),
-      text: (found.element.innerText || '').trim(),
-    });
-    found.element.click();
+    // Wait briefly for Facebook to rehydrate draft media thumbnails after reopening
+    await sleep(600);
+    const existingText = String(textbox.innerText || textbox.textContent || '').trim();
+    const existingPreview = inspectMediaPreviews(dialog, media);
+    if (!existingText && existingPreview.renderedCount === 0) {
+      return {
+        ok: false,
+        needsReview: true,
+        error: 'composer_not_open_in_ready_tab',
+      };
+    }
+  } else {
+    if (!dialog || !textbox) {
+      const found = findGroupComposerTrigger();
+      triedSelectors = found.triedSelectors;
 
-    for (let attempt = 0; attempt < 6; attempt++) {
-      await sleep(500);
-      const active = findActiveComposerDialog();
-      if (active.dialog && active.textbox) {
-        dialog = active.dialog;
-        textbox = active.textbox;
-        break;
+      if (!found.element) {
+        return {
+          ok: false,
+          needsReview: true,
+          error: `composer_not_found (checked: ${triedSelectors.join(' | ')})`,
+        };
+      }
+
+      debugLog('Clicking Composer Trigger', {
+        tag: found.element.tagName,
+        ariaLabel: found.element.getAttribute('aria-label'),
+        text: (found.element.innerText || '').trim(),
+      });
+      found.element.click();
+
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await sleep(500);
+        const active = findActiveComposerDialog();
+        if (active.dialog && active.textbox) {
+          dialog = active.dialog;
+          textbox = active.textbox;
+          break;
+        }
       }
     }
-  }
 
-  if (!dialog || !textbox) {
-    return {
-      ok: false,
-      error: `composer_not_found (dialog_did_not_open; tried: ${triedSelectors.join(' | ')})`,
-    };
-  }
+    if (!dialog || !textbox) {
+      return {
+        ok: false,
+        needsReview: true,
+        error: `composer_not_found (dialog_did_not_open; tried: ${triedSelectors.join(' | ')})`,
+      };
+    }
 
-  // 2. Insert text preserving newlines & clear selection
-  await insertTextIntoComposer(textbox, finalPostText);
+    // 2. Insert text preserving newlines & clear selection
+    await insertTextIntoComposer(textbox, finalPostText);
 
-  // 3. Attach media in exact `order` and wait for preview (fail loudly if error)
-  const mediaResult = await attachMediaToComposer(dialog, media, auth, mediaSource);
-  if (videoGuardForceStopped) {
-    return { ok: false, forceStopped: true, error: 'video_guard_force_stopped' };
-  }
-  if (!mediaResult.ok) {
-    return { ok: false, error: mediaResult.error };
+    // 3. Attach media in exact `order` and wait for preview (fail loudly if error)
+    const mediaResult = await attachMediaToComposer(dialog, media, auth, mediaSource);
+    if (videoGuardForceStopped) {
+      return { ok: false, forceStopped: true, error: 'video_guard_force_stopped' };
+    }
+    if (!mediaResult.ok) {
+      return {
+        ok: false,
+        needsReview: isVideoQueue || !isDryRun,
+        error: mediaResult.error,
+      };
+    }
   }
 
   if (detectSpamOrLogoutDialog()) {
@@ -703,49 +976,45 @@ async function handleExecuteGroupPost(payload) {
 
   // 4. Submit post strictly inside the Composer Dialog (skipped when isDryRun is true)
   if (!isDryRun) {
-    let submitBtn = null;
-    for (const sel of FB_SELECTORS.submitButtons) {
-      const candidate = dialog.querySelector(sel);
-      if (candidate && !isBlockedElement(candidate)) {
-        submitBtn = candidate;
-        break;
-      }
+    const gate = await waitForMultiSignalReadiness(dialog, media, isVideoQueue, locale);
+    if (gate.forceStopped) {
+      return { ok: false, forceStopped: true, error: 'video_guard_force_stopped' };
     }
-    if (!submitBtn) {
-      return { ok: false, error: 'composer_submit_not_found' };
-    }
-
-    // Wait up to 45s for Facebook to finish preparing media & enable the Post button
-    const maxWaitSteps = media.some((m) => m.type === 'video' || /\.mp4|\.mov|\.webm/i.test(m.name || '')) ? 90 : 30;
-    for (let s = 0; s < maxWaitSteps; s++) {
-      const disabled =
-        submitBtn.disabled ||
-        submitBtn.getAttribute('aria-disabled') === 'true' ||
-        submitBtn.getAttribute('tabindex') === '-1';
-      if (!disabled) break;
-      await sleep(500);
+    if (!gate.ok) {
+      return {
+        ok: false,
+        needsReview: true,
+        error: gate.reason || 'readiness_timeout',
+        signals: gate.signals || null,
+      };
     }
 
-    if (
-      submitBtn.disabled ||
-      submitBtn.getAttribute('aria-disabled') === 'true'
-    ) {
-      return { ok: false, error: 'composer_submit_still_disabled (media still processing)' };
-    }
-
-    debugLog('Clicking Submit Button', {
+    const submitBtn = gate.submitBtn;
+    debugLog('Clicking Submit Button (Multi-Signal Ready)', {
       ariaLabel: submitBtn.getAttribute('aria-label'),
       text: (submitBtn.innerText || '').trim(),
     });
     submitBtn.click();
 
-    // Wait briefly for the posting dialog to close or show completion
-    for (let w = 0; w < 20; w++) {
+    // Wait up to 20s for the posting dialog to close or confirm submission
+    let closed = false;
+    for (let w = 0; w < 40; w++) {
       if (videoGuardForceStopped) {
         return { ok: false, forceStopped: true, error: 'video_guard_force_stopped' };
       }
       await sleep(500);
-      if (!document.body.contains(dialog)) break;
+      if (!document.body.contains(dialog)) {
+        closed = true;
+        break;
+      }
+    }
+
+    if (!closed && isVideoQueue) {
+      return {
+        ok: false,
+        needsReview: true,
+        error: 'post_submit_unconfirmed',
+      };
     }
   }
 
