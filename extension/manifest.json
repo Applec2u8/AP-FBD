@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "AP-FBD Facebook Group Relay Bridge",
   "short_name": "AP-FBD",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "description": "Manifest V3 browser runner for AP-FBD: executes Facebook Group posting queues sequentially using your logged-in browser session.",
   "icons": {
     "16": "icons/icon16.png",

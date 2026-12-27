@@ -187,7 +187,7 @@ export default function GuideTab({ onNavigateTab }) {
               </div>
               <span className="inline-flex items-center gap-1 rounded-full border border-[#31a24c]/30 bg-[#31a24c]/10 px-2.5 py-1 text-[10px] font-bold text-[#1b6e2d]">
                 <CheckCircle2 className="h-3 w-3" />
-                {s.overview.mockup.connected} v1.2.5
+                {s.overview.mockup.connected} v1.2.6
               </span>
             </div>
 
