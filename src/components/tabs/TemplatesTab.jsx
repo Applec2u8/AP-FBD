@@ -24,10 +24,17 @@ import { useUploadManager } from '../../contexts/UploadManagerContext';
 import { useI18n } from '../../contexts/I18nContext';
 import { useAuth } from '../../contexts/AuthContext';
 import {
+  buildLocalOriginStamp,
+  getBrowserBrandStyle,
+  summarizeLocalMediaOrigins,
+} from '../../utils/deviceIdentity';
+import {
   saveLocalMediaBlob,
   resolveLocalMediaItem,
   normalizeMediaSource,
   inferMediaSourceType,
+  buildLocalFileMetadata,
+  matchMediaItemFingerprint,
   getMissingMediaPolicy,
   setMissingMediaPolicy,
   requestPersistentStorage,
@@ -150,6 +157,35 @@ export default function TemplatesTab({
   useEffect(() => {
     setMissingPolicyState(getMissingMediaPolicy(userId, draft.id));
   }, [userId, draft.id]);
+
+  // Keep open draft.media live-synced when HeaderBar renames this browser's alias
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onAliasUpdated = (ev) => {
+      const id = ev?.detail?.identity;
+      if (!id?.browser_key || !id?.device_alias) return;
+      setDraft((prev) => {
+        const media = Array.isArray(prev.media) ? prev.media : [];
+        let changed = false;
+        const nextMedia = media.map((m) => {
+          if (!m || inferMediaSourceType(m) !== 'local') return m;
+          const mBrowser = String(m.origin_browser_key || m.origin_browser_short || '').toLowerCase();
+          if (!mBrowser || !mBrowser.includes(id.browser_key)) return m;
+          if (m.origin_device_id && id.device_id && m.origin_device_id !== id.device_id) return m;
+          changed = true;
+          return {
+            ...m,
+            origin_device_id: m.origin_device_id || id.device_id,
+            origin_device_alias: id.device_alias,
+            origin_license: id.origin_license || m.origin_license,
+          };
+        });
+        return changed ? { ...prev, media: nextMedia } : prev;
+      });
+    };
+    window.addEventListener('ap-fbd:identity-alias-updated', onAliasUpdated);
+    return () => window.removeEventListener('ap-fbd:identity-alias-updated', onAliasUpdated);
+  }, [setDraft]);
 
   const handleMissingPolicyChange = (nextPolicy) => {
     const normalized = nextPolicy === 'skip' ? 'skip' : 'pause';
@@ -347,6 +383,111 @@ export default function TemplatesTab({
     setConfirmDuplicateOpen(false);
   };
 
+  // Always sync draft media metadata from Supabase DB when templates hydrate (so cross-origin changes stay fresh)
+  useEffect(() => {
+    if (!selectedId || saving) return;
+    const fromDb = templates.find((tpl) => tpl.id === selectedId);
+    if (!fromDb) return;
+    if (draft.id !== fromDb.id) {
+      setDraft({ ...fromDb, media_source: normalizeMediaSource(fromDb) });
+    }
+  }, [selectedId, templates, saving, draft.id, setDraft]);
+
+  const handleRelinkLocalFiles = async (targetItem = null) => {
+    const pickViaPicker = async () => {
+      if (typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function') {
+        try {
+          const picked = await pickLocalMediaWithFileSystem();
+          if (picked && picked.length > 0) return picked;
+        } catch (err) {
+          if (err?.name === 'AbortError') return null;
+        }
+      }
+      return await new Promise((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.multiple = !targetItem;
+        input.accept = 'image/*,video/*';
+        input.onchange = () => {
+          const list = Array.from(input.files || []);
+          resolve(list.map((file) => ({ file, handle: null })));
+        };
+        input.click();
+      });
+    };
+
+    const picked = await pickViaPicker();
+    if (!picked || picked.length === 0) return;
+
+    const candidates = targetItem
+      ? [targetItem]
+      : (draft.media || []).filter((m) => inferMediaSourceType(m) === 'local');
+
+    const usedMediaIds = new Set();
+    const nextFileMap = {};
+    const nextPreviews = {};
+    const nextStatuses = {};
+    const updatedMetaById = {};
+    let matchedCount = 0;
+
+    for (const { file, handle } of picked) {
+      let bestItem = null;
+      let bestScore = 0;
+      for (const item of candidates) {
+        if (usedMediaIds.has(item.id)) continue;
+        const score = targetItem ? 100 : matchMediaItemFingerprint(file, item);
+        if (score > bestScore) {
+          bestScore = score;
+          bestItem = item;
+        }
+      }
+      if (!bestItem) continue;
+
+      usedMediaIds.add(bestItem.id);
+      const fp = buildLocalFileMetadata(file, bestItem);
+      await saveLocalMediaBlob(userId, bestItem.id, file, {
+        templateId: draft.id || 'global',
+        name: bestItem.name || file.name,
+        type: bestItem.type || (file.type?.startsWith('video/') ? 'video' : 'image'),
+        fileHandle: handle || null,
+      });
+
+      nextFileMap[bestItem.id] = file;
+      nextPreviews[bestItem.id] = URL.createObjectURL(file);
+      nextStatuses[bestItem.id] = 'ok';
+      const relinkStamp = buildLocalOriginStamp(userId);
+      updatedMetaById[bestItem.id] = {
+        ...fp,
+        ...relinkStamp,
+        size: file.size || bestItem.size || 0,
+        saved_origin: typeof window !== 'undefined' ? window.location.origin : '',
+      };
+      matchedCount += 1;
+    }
+
+    if (matchedCount > 0) {
+      setLocalFileMap((prev) => ({ ...prev, ...nextFileMap }));
+      setLocalPreviewUrls((prev) => ({ ...prev, ...nextPreviews }));
+      setLocalStatusMap((prev) => ({ ...prev, ...nextStatuses }));
+      setDraft((prev) => ({
+        ...prev,
+        media: (prev.media || []).map((m) =>
+          updatedMetaById[m.id] ? { ...m, ...updatedMetaById[m.id] } : m
+        ),
+      }));
+      await refreshStorageEstimate();
+      onNotify?.({
+        type: 'success',
+        title: t('mediaSource.relinkSuccess', { count: matchedCount }),
+      });
+    } else {
+      onNotify?.({
+        type: 'warning',
+        title: t('mediaSource.relinkNoneMatched'),
+      });
+    }
+  };
+
   const handleSave = async (e) => {
     e.preventDefault();
     if (!draft.title.trim() || saving) return;
@@ -402,18 +543,33 @@ export default function TemplatesTab({
               type: item.type,
             });
           }
+          const fp = buildLocalFileMetadata(pendingFile, item);
+          const curOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+          const fallbackStamp = buildLocalOriginStamp(userId);
           mediaToSave.push({
             id: item.id,
-            name: item.name || 'local-media',
+            name: item.name || fp.file_name || 'local-media',
             type: item.type || 'image',
             order: i,
             source: 'local',
             source_type: 'local',
             storage_provider: 'local',
-            saved_origin:
-              typeof window !== 'undefined' ? window.location.origin : '',
+            storage_url: item.storage_url || null,
+            saved_origin: item.saved_origin || curOrigin,
+            origin_hint: item.origin_hint || item.saved_origin || curOrigin,
+            origin_device_id: item.origin_device_id || fallbackStamp.origin_device_id,
+            origin_browser: item.origin_browser || fallbackStamp.origin_browser,
+            origin_browser_key: item.origin_browser_key || fallbackStamp.origin_browser_key,
+            origin_browser_short: item.origin_browser_short || fallbackStamp.origin_browser_short,
+            origin_device_alias: item.origin_device_alias || fallbackStamp.origin_device_alias,
+            origin_license: item.origin_license || fallbackStamp.origin_license,
             origin_label: t('mediaSource.localFileOrigin'),
-            size: pendingFile?.size || item.size || 0,
+            size: pendingFile?.size || item.size || fp.file_size || 0,
+            file_name: fp.file_name,
+            file_size: fp.file_size,
+            last_modified: fp.last_modified,
+            relative_path: fp.relative_path,
+            mimeType: fp.mimeType,
             url: `local://${item.id}`,
           });
         }
@@ -572,14 +728,24 @@ export default function TemplatesTab({
             .then(() => refreshStorageEstimate())
             .catch(() => {});
         }
+        const fp = buildLocalFileMetadata(file);
+        const localOriginStamp =
+          currentSource === 'local' ? buildLocalOriginStamp(userId) : {};
         return {
           id,
           name: file.name,
           type: isVideo ? 'video' : 'image',
           url: previewUrl,
           size: file.size,
+          file_name: fp.file_name,
+          file_size: fp.file_size,
+          last_modified: fp.last_modified,
+          relative_path: fp.relative_path,
+          mimeType: fp.mimeType,
           source: currentSource,
+          source_type: currentSource === 'local' ? 'local' : 'mega',
           storage_provider: currentSource === 'local' ? 'local' : 'mega',
+          ...localOriginStamp,
           saved_origin:
             currentSource === 'local' && typeof window !== 'undefined'
               ? window.location.origin
@@ -652,11 +818,136 @@ export default function TemplatesTab({
     setMediaUrlInput('');
   };
 
-  // Global Clipboard Paste (Ctrl+V / Cmd+V) for attaching images/videos/files into the active Template
+  // Global Clipboard Paste (Ctrl+V / Cmd+V)
+  // 1) Reads text/uri-list, text/html (<img/video src>), or text/plain (Copy image address) -> adds directly as source_type: 'url'
+  // 2) Respects normal text inputs/textareas so typing/pasting captions works normally
+  // 3) Fallback to binary File/Blob -> adds as source_type: 'local' with full fingerprint in DB
   useEffect(() => {
+    const isTextEditableTarget = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = el.tagName?.toLowerCase();
+      if (tag === 'textarea') return true;
+      if (tag === 'input') {
+        const type = (el.getAttribute('type') || 'text').toLowerCase();
+        return ['text', 'url', 'search', 'email', 'password', 'number', 'tel'].includes(type);
+      }
+      return Boolean(el.isContentEditable);
+    };
+
+    const looksLikeMediaUrl = (raw) => {
+      const url = String(raw || '').trim();
+      if (!/^https?:\/\/\S+$/i.test(url)) return false;
+      if (/^(data|blob):/i.test(url)) return false;
+      // Known image/video extensions (with optional query string)
+      if (/\.(jpe?g|png|webp|gif|bmp|avif|svg|mp4|mov|webm|m4v)(\?|#|$)/i.test(url)) {
+        return true;
+      }
+      // Common image/video CDNs & Google/Facebook/Cloud hosts
+      if (
+        /(googleusercontent\.com|fbcdn\.net|fbsbx\.com|twimg\.com|imgur\.com|cloudinary\.com|unsplash\.com|pexels\.com|drive\.google\.com|cdn\.|images\.|media\.|video\.|encrypted-tbn)/i.test(
+          url
+        )
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    const extractRemoteMediaUrls = (clipboard, allowPlainTextUrl) => {
+      const urls = [];
+      const seen = new Set();
+      const pushIfValid = (raw, requireMediaHint = false) => {
+        const cleaned = String(raw || '').trim();
+        if (!cleaned || cleaned.startsWith('#')) return;
+        if (!/^https?:\/\/\S+$/i.test(cleaned)) return;
+        if (requireMediaHint && !looksLikeMediaUrl(cleaned)) return;
+        if (seen.has(cleaned)) return;
+        seen.add(cleaned);
+        urls.push(cleaned);
+      };
+
+      try {
+        const uriList = clipboard.getData('text/uri-list');
+        if (uriList) {
+          uriList.split(/\r?\n/).forEach((line) => pushIfValid(line, false));
+        }
+      } catch {
+        // ignore
+      }
+
+      if (urls.length === 0) {
+        try {
+          const html = clipboard.getData('text/html');
+          if (html) {
+            const matches = html.matchAll(
+              /<(?:img|video|source)[^>]+src=["'](https?:\/\/[^"']+)["']/gi
+            );
+            for (const m of matches) {
+              pushIfValid(m[1], false);
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (urls.length === 0 && allowPlainTextUrl) {
+        try {
+          const plain = clipboard.getData('text/plain');
+          if (plain) {
+            plain.split(/\r?\n/).forEach((line) => pushIfValid(line, true));
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      return urls;
+    };
+
     const onPaste = (e) => {
       const clipboard = e.clipboardData;
       if (!clipboard) return;
+      const inEditable = isTextEditableTarget(e.target);
+
+      const remoteUrls = extractRemoteMediaUrls(clipboard, !inEditable);
+      if (remoteUrls.length > 0 && !inEditable) {
+        const existingUrls = new Set(
+          (draft.media || []).map((m) => String(m.url || '').trim())
+        );
+        const freshUrls = remoteUrls.filter((u) => !existingUrls.has(u));
+        if (freshUrls.length === 0) {
+          return;
+        }
+        e.preventDefault();
+        const curOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+        const urlItems = freshUrls.map((url, idx) => {
+          const isVideo = /\.(mp4|mov|webm|m4v)(\?|#|$)/i.test(url);
+          return {
+            id: crypto.randomUUID(),
+            name: url.split('/').pop()?.split('?')[0]?.slice(0, 32) || 'pasted-media',
+            type: isVideo ? 'video' : 'image',
+            url,
+            storage_url: url,
+            source: 'url',
+            source_type: 'url',
+            storage_provider: 'url',
+            origin_hint: curOrigin,
+            origin_label: t('mediaSource.urlOriginLabel'),
+            order: (draft.media?.length || 0) + idx,
+          };
+        });
+        setDraft((prev) => ({
+          ...prev,
+          media: [...(prev.media || []), ...urlItems],
+        }));
+        onNotify?.({
+          type: 'success',
+          title: t('templates.pastedUrlSuccess', { count: urlItems.length }),
+        });
+        return;
+      }
+
       const files = [];
       if (clipboard.items) {
         for (const item of Array.from(clipboard.items)) {
@@ -680,13 +971,13 @@ export default function TemplatesTab({
         addPickedFiles(files.map((file) => ({ file, handle: null })));
         onNotify?.({
           type: 'success',
-          title: t('templates.pastedSuccess', { count: files.length }),
+          title: t('templates.pastedLocalSuccess', { count: files.length }),
         });
       }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [addPickedFiles, onNotify, t]);
+  }, [addPickedFiles, draft.media, onNotify, setDraft, t]);
 
   const handleMediaDragEnter = (e) => {
     if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
@@ -737,9 +1028,9 @@ export default function TemplatesTab({
   }, [draft.media]);
 
   return (
-    <div className="grid grid-cols-1 gap-5 lg:h-[calc(100vh-116px)] lg:min-h-[540px] lg:grid-cols-12 lg:overflow-hidden">
-      {/* Left: Template List */}
-      <aside className="flex flex-col space-y-4 lg:col-span-4 lg:min-h-0 lg:overflow-hidden">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start lg:overflow-x-clip">
+      {/* Left: Template List Sidebar (sticky under fixed HeaderBar on desktop) */}
+      <aside className="flex flex-col space-y-4 lg:sticky lg:top-[calc(var(--site-header-height,84px)+12px)] lg:col-span-4 lg:max-h-[calc(100vh-var(--site-header-height,84px)-28px)] lg:overflow-hidden">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-lg font-bold text-[#050505]">{t('templates.title')}</h2>
@@ -807,6 +1098,48 @@ export default function TemplatesTab({
                   </div>
                   <span>{t('templates.tagCount', { count: tpl.hashtags?.length || 0 })}</span>
                 </div>
+                {(() => {
+                  const summary = summarizeLocalMediaOrigins(tpl.media || []);
+                  if (!summary.hasLocal || !summary.hasStamp) return null;
+                  const combos = summary.uniqueCombos || [];
+                  const tip = combos
+                    .map((c) => `${c.license || '-'} • ${c.browserShort} • ${c.deviceAlias || '-'}`)
+                    .join('\n');
+                  return (
+                    <div
+                      title={tip}
+                      className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-[10px]"
+                    >
+                      {summary.isMixed && (
+                        <span className="shrink-0 rounded-full border border-[#d97706]/35 bg-[#fffbeb] px-1.5 py-0.5 text-[9.5px] font-bold text-[#b45309]">
+                          {combos.length} License
+                        </span>
+                      )}
+                      {combos.map((c, idx) => {
+                        const brand = getBrowserBrandStyle(c.browserKey || c.browserShort);
+                        return (
+                          <span
+                            key={`${c.browserKey}-${c.deviceAlias}-${c.license}-${idx}`}
+                            className={`inline-flex max-w-full items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9.5px] leading-none ${brand.badgeClass}`}
+                          >
+                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${brand.dotClass}`} />
+                            <span className="font-bold">{c.browserShort}</span>
+                            {c.deviceAlias && (
+                              <span className="truncate font-semibold text-[#1f2937]">
+                                • {c.deviceAlias}
+                              </span>
+                            )}
+                            {c.license && (
+                              <span className="font-mono text-[8.5px] font-normal text-[#4b5563]">
+                                • {c.license}
+                              </span>
+                            )}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}
@@ -820,8 +1153,8 @@ export default function TemplatesTab({
           mobileEditorOpen
             ? `fixed inset-x-0 bottom-0 z-[65] flex h-[92dvh] max-h-[92dvh] flex-col overflow-hidden rounded-t-[28px] border-t border-[#dadde1] bg-white shadow-[0_-12px_40px_rgba(0,0,0,0.25)] ${
                 sheetClosing ? 'animate-sheet-down' : 'animate-sheet-up'
-              } lg:static lg:z-auto lg:col-span-8 lg:flex lg:h-full lg:max-h-none lg:min-h-0 lg:overflow-hidden lg:rounded-[24px] lg:border lg:bg-[#f0f2f5]/45 lg:shadow-none lg:animate-none`
-            : 'hidden flex-col rounded-[24px] border border-[#dadde1] bg-[#f0f2f5]/45 lg:col-span-8 lg:flex lg:h-full lg:min-h-0 lg:overflow-hidden'
+              } lg:static lg:z-auto lg:col-span-8 lg:flex lg:h-auto lg:max-h-none lg:min-h-0 lg:overflow-visible lg:rounded-[24px] lg:border lg:bg-[#f0f2f5]/45 lg:shadow-none lg:animate-none`
+            : 'hidden flex-col rounded-[24px] border border-[#dadde1] bg-[#f0f2f5]/45 lg:col-span-8 lg:flex lg:min-h-0 lg:overflow-visible'
         }
       >
         {mobileEditorOpen && (
@@ -844,11 +1177,17 @@ export default function TemplatesTab({
         <div
           className={
             mobileEditorOpen
-              ? 'flex-1 space-y-4 overflow-y-auto px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] lg:space-y-5 lg:p-6'
-              : 'flex-1 space-y-5 overflow-y-auto p-4 sm:p-6'
+              ? 'flex-1 space-y-4 overflow-y-auto overflow-x-clip px-4 pt-0 pb-[max(1.25rem,env(safe-area-inset-bottom))] lg:space-y-5 lg:overflow-visible lg:px-6 lg:pb-6'
+              : 'flex-1 space-y-5 overflow-x-clip px-4 pt-0 pb-4 sm:px-6 sm:pb-6'
           }
         >
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#dadde1] pb-4">
+        <div
+          className={`sticky z-20 -mx-4 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#dadde1] bg-white/95 px-4 py-3 shadow-xs backdrop-blur-md sm:-mx-6 sm:px-6 lg:rounded-t-[24px] lg:bg-[#f0f2f5]/95 ${
+            mobileEditorOpen
+              ? 'top-0 lg:top-[calc(var(--site-header-height,84px)+4px)]'
+              : 'top-[calc(var(--site-header-height,84px)+4px)]'
+          }`}
+        >
           <div className="flex items-center gap-2">
             <span className="rounded-full bg-[#e7f3ff] px-3 py-1 text-xs font-semibold text-[#1877f2]">
               {selectedId ? t('templates.editBadge') : t('templates.newBadge')}
@@ -1072,6 +1411,22 @@ export default function TemplatesTab({
             />
           </div>
 
+          {/* Cross-Device URL Recommendation Callout */}
+          <div className="flex items-start gap-2.5 rounded-2xl border border-[#1877f2]/30 bg-[#e7f3ff]/65 px-3.5 py-2.5 text-[11px] text-[#0b4ea2]">
+            <Globe className="mt-0.5 h-4 w-4 shrink-0 text-[#1877f2]" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-bold text-[#0b4ea2]">
+                {t('templates.urlRecommendTitle')}
+              </p>
+              <p className="leading-relaxed text-[#1e3a8a]">
+                {t('templates.urlRecommendDesc')}
+              </p>
+              <p className="text-[10px] font-medium text-[#1877f2]">
+                {t('templates.urlVsLocalDiff')}
+              </p>
+            </div>
+          </div>
+
           {/* Media Source Switcher: Local (Recommended Default) vs Cloud (MEGA) */}
           <div className="space-y-2 rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/60 p-3">
             <div className="flex items-center justify-between gap-2">
@@ -1233,23 +1588,35 @@ export default function TemplatesTab({
                 </div>
               )}
 
-            {/* Origin Mismatch Banner */}
+            {/* Cross-Origin Non-Blocking Sync Banner + Auto-Relink CTA */}
             {mediaSource === 'local' &&
               (() => {
                 const mismatched = (draft.media || []).find(
-                  (m) => localStatusMap[m.id] === 'missing_origin_mismatch'
+                  (m) =>
+                    inferMediaSourceType(m) === 'local' &&
+                    localStatusMap[m.id] === 'missing_origin_mismatch'
                 );
                 if (!mismatched) return null;
                 return (
-                  <div className="flex items-start gap-2 rounded-xl border border-[#d97706]/40 bg-[#fef3c7] px-3 py-2.5 text-[11px] leading-relaxed text-[#92400e]">
-                    <Globe className="mt-0.5 h-4 w-4 shrink-0 text-[#d97706]" />
-                    <span>
-                      {t('mediaSource.originMismatchBanner', {
-                        savedOrigin: mismatched.saved_origin || 'other origin',
-                        currentOrigin:
-                          typeof window !== 'undefined' ? window.location.origin : '',
-                      })}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1877f2]/35 bg-[#e7f3ff] px-3 py-2.5 text-[11px] leading-relaxed text-[#0b4ea2]">
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      <Globe className="mt-0.5 h-4 w-4 shrink-0 text-[#1877f2]" />
+                      <span>
+                        {t('mediaSource.originMismatchBanner', {
+                          savedOrigin: mismatched.saved_origin || 'other origin',
+                          currentOrigin:
+                            typeof window !== 'undefined' ? window.location.origin : '',
+                        })}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRelinkLocalFiles(null)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#1877f2] px-3 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:bg-[#166fe5]"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {t('mediaSource.relinkAllBtn')}
+                    </button>
                   </div>
                 );
               })()}
@@ -1399,6 +1766,7 @@ export default function TemplatesTab({
               onChange={(nextMedia) => setDraft({ ...draft, media: nextMedia })}
               onRetryLocal={() => hydrateLocalPreviews(draft, true)}
               onRegrantPermission={(item) => handleRegrantFolderPermission(item)}
+              onRelinkItem={(item) => handleRelinkLocalFiles(item)}
             />
           </div>
         </div>

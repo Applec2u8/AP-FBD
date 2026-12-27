@@ -606,6 +606,46 @@ export function hasMegaCloudMedia(tpl) {
   return items.some((m) => inferMediaSourceType(m) === 'mega');
 }
 
+export function buildLocalFileMetadata(file, existing = {}) {
+  return {
+    file_name: file?.name || existing.file_name || existing.name || 'media',
+    file_size: Number(file?.size ?? existing.file_size ?? existing.size ?? 0),
+    last_modified: Number(file?.lastModified ?? existing.last_modified ?? 0) || null,
+    relative_path:
+      file?.webkitRelativePath || existing.relative_path || null,
+    mimeType: file?.type || existing.mimeType || '',
+  };
+}
+
+/**
+ * Matches a candidate picked File against a template media item by fingerprint:
+ *   1. Exact match: file_name + file_size + last_modified
+ *   2. Strong match: file_name + file_size
+ *   3. Legacy fallback: exact file_name (for templates saved before size/lastModified were recorded)
+ */
+export function matchMediaItemFingerprint(file, item) {
+  if (!file || !item) return 0;
+  const fName = String(file.name || '').trim().toLowerCase();
+  const iName = String(item.file_name || item.name || '').trim().toLowerCase();
+  if (!fName || !iName || fName !== iName) return 0;
+
+  const fSize = Number(file.size || 0);
+  const iSize = Number(item.file_size || item.size || 0);
+  const fMod = Number(file.lastModified || 0);
+  const iMod = Number(item.last_modified || 0);
+
+  if (iSize > 0 && fSize === iSize && iMod > 0 && fMod === iMod) {
+    return 100;
+  }
+  if (iSize > 0 && fSize === iSize) {
+    return 80;
+  }
+  if (iSize === 0) {
+    return 50;
+  }
+  return 0;
+}
+
 export function normalizeMediaSource(tplOrSource) {
   if (typeof tplOrSource === 'string') {
     return tplOrSource === 'cloud' ? 'cloud' : 'local';

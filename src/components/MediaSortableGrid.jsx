@@ -28,10 +28,11 @@ import {
   RotateCw,
   Loader2,
   FolderKey,
-  Globe,
+  Link2,
 } from 'lucide-react';
 import { useI18n } from '../contexts/I18nContext';
-import { inferMediaSourceType } from '../utils/localMediaStore';
+import { inferMediaSourceType, formatBytes } from '../utils/localMediaStore';
+import { getBrowserBrandStyle } from '../utils/deviceIdentity';
 
 function SortableMediaItem({
   item,
@@ -41,6 +42,7 @@ function SortableMediaItem({
   onRemove,
   onRetryLocal,
   onRegrantPermission,
+  onRelinkItem,
 }) {
   const { t } = useI18n();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
@@ -123,40 +125,6 @@ function SortableMediaItem({
         </div>
       )}
 
-      {/* Uploading indicator badge */}
-      {item.uploading && (
-        <div className="absolute bottom-11 left-2 z-10 inline-flex items-center gap-1 rounded-full bg-[#1877f2]/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs">
-          <Loader2 className="h-2.5 w-2.5 animate-spin" />
-          {t('mediaSource.uploadingBadge')}
-        </div>
-      )}
-
-      {/* True per-item source_type badge: Local (green) / URL (blue) / MEGA (purple) */}
-      {!item.uploading && (
-        <div
-          title={
-            sourceType === 'url'
-              ? item.url || t('mediaSource.urlOriginLabel')
-              : sourceType === 'mega'
-                ? 'Cloud (MEGA)'
-                : item.origin_label || t('mediaSource.localFileOrigin')
-          }
-          className={`absolute bottom-11 left-2 z-10 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs ${
-            sourceType === 'url'
-              ? 'bg-[#1877f2]/95'
-              : sourceType === 'mega'
-                ? 'bg-[#7c3aed]/95'
-                : 'bg-[#1b6e2d]/90'
-          }`}
-        >
-          {sourceType === 'url'
-            ? t('mediaSource.badgeUrl')
-            : sourceType === 'mega'
-              ? t('mediaSource.badgeMega')
-              : 'Local'}
-        </div>
-      )}
-
       {/* Drag Handle (larger touch target + touch-none for smooth mobile dragging) */}
       <button
         type="button"
@@ -177,6 +145,39 @@ function SortableMediaItem({
             : 'cursor-grab touch-manipulation active:cursor-grabbing'
         }`}
       >
+        {/* Uploading indicator badge (strictly inside preview frame, never overlaps filename) */}
+        {item.uploading && (
+          <div className="pointer-events-none absolute bottom-2 left-2 z-10 inline-flex items-center gap-1 rounded-full bg-[#1877f2]/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs">
+            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+            {t('mediaSource.uploadingBadge')}
+          </div>
+        )}
+
+        {/* True per-item source_type badge inside preview frame: Local (green) / URL (blue) / MEGA (purple) */}
+        {!item.uploading && (
+          <div
+            title={
+              sourceType === 'url'
+                ? item.url || t('mediaSource.urlOriginLabel')
+                : sourceType === 'mega'
+                  ? 'Cloud (MEGA)'
+                  : item.origin_label || t('mediaSource.localFileOrigin')
+            }
+            className={`pointer-events-none absolute bottom-2 left-2 z-10 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs ${
+              sourceType === 'url'
+                ? 'bg-[#1877f2]/95'
+                : sourceType === 'mega'
+                  ? 'bg-[#7c3aed]/95'
+                  : 'bg-[#1b6e2d]/90'
+            }`}
+          >
+            {sourceType === 'url'
+              ? t('mediaSource.badgeUrl')
+              : sourceType === 'mega'
+                ? t('mediaSource.badgeMega')
+                : 'Local'}
+          </div>
+        )}
         {loadError || !displayUrl || isUnresolvedLocal ? (
           <div className="flex flex-col items-center justify-center gap-1.5 p-2.5 text-center">
             {isPermissionRequired ? (
@@ -199,20 +200,37 @@ function SortableMediaItem({
               </>
             ) : isOriginMismatch ? (
               <>
-                <Globe className="h-6 w-6 text-[#d97706]" />
+                <Link2 className="h-6 w-6 text-[#1877f2]" />
                 <p className="text-[11px] font-semibold leading-tight text-[#050505]">
-                  {t('mediaSource.originMismatchShort', {
-                    origin: item.saved_origin || 'other origin',
-                  })}
+                  {t('mediaSource.needsRelinkTitle')}
                 </p>
-                <button
-                  type="button"
-                  onClick={handleRetryLoad}
-                  className="mt-1 inline-flex items-center gap-1 rounded-full border border-[#d97706] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#b45309] hover:bg-[#fef3c7]"
-                >
-                  <RotateCw className="h-3 w-3" />
-                  {t('mediaSource.retryBtn')}
-                </button>
+                <p className="text-[10px] leading-snug text-[#65676b]">
+                  {item.file_size || item.size
+                    ? formatBytes(item.file_size || item.size)
+                    : t('mediaSource.needsRelinkDesc')}
+                </p>
+                <div className="mt-1 flex flex-wrap justify-center gap-1">
+                  {onRelinkItem && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRelinkItem(item);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#1877f2] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#166fe5]"
+                    >
+                      <Link2 className="h-3 w-3" />
+                      {t('mediaSource.relinkBtn')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleRetryLoad}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#dadde1] bg-white px-2 py-1 text-[10px] font-semibold text-[#65676b] hover:bg-[#f0f2f5]"
+                  >
+                    <RotateCw className="h-3 w-3" />
+                  </button>
+                </div>
               </>
             ) : (
               <>
@@ -303,6 +321,38 @@ function SortableMediaItem({
           </button>
         </div>
       </div>
+
+      {/* Local-only Origin Stamp (brand-colored browser + device alias + license tag) */}
+      {sourceType === 'local' &&
+        (item.origin_browser_short || item.origin_device_alias || item.origin_license) && (() => {
+          const brand = getBrowserBrandStyle(
+            item.origin_browser_key || item.origin_browser_short || item.origin_browser
+          );
+          const browserLabel = item.origin_browser_short || item.origin_browser || brand.label;
+          return (
+            <div
+              title={`${item.origin_browser || browserLabel} • ${item.origin_device_alias || ''} • ${item.origin_license || ''}`}
+              className="flex min-w-0 items-center gap-1 border-t border-[#e4e6eb] bg-[#f8fafc] px-2 py-1 text-[9.5px] leading-tight"
+            >
+              <span
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-bold leading-none ${brand.badgeClass}`}
+              >
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${brand.dotClass}`} />
+                {browserLabel}
+              </span>
+              {item.origin_device_alias && (
+                <span className="truncate font-semibold text-[#1f2937]">
+                  {item.origin_device_alias}
+                </span>
+              )}
+              {item.origin_license && (
+                <span className="ml-auto shrink-0 font-mono text-[8.5px] font-normal text-[#65676b]">
+                  {item.origin_license}
+                </span>
+              )}
+            </div>
+          );
+        })()}
     </div>
   );
 }
@@ -312,6 +362,7 @@ export default function MediaSortableGrid({
   onChange,
   onRetryLocal,
   onRegrantPermission,
+  onRelinkItem,
   leadingSlot = null,
 }) {
   const sensors = useSensors(
@@ -367,6 +418,7 @@ export default function MediaSortableGrid({
               onRemove={handleRemove}
               onRetryLocal={onRetryLocal}
               onRegrantPermission={onRegrantPermission}
+              onRelinkItem={onRelinkItem}
             />
           ))}
         </div>

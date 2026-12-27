@@ -143,6 +143,49 @@ export function useAppData() {
     hydrateAppData();
   }, [hydrateAppData]);
 
+  // Live optimistic update when user renames device alias on HeaderBar (browser/device-scoped only)
+  // + full DB re-sync when background cascade finishes.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onAliasUpdated = (ev) => {
+      const id = ev?.detail?.identity;
+      if (!id?.browser_key || !id?.device_alias) return;
+      setTemplates((prev) =>
+        prev.map((tpl) => {
+          const media = Array.isArray(tpl.media) ? tpl.media : [];
+          let changed = false;
+          const nextMedia = media.map((m) => {
+            if (!m) return m;
+            const srcType = String(m.source_type || m.source || '').toLowerCase();
+            if (srcType !== 'local') return m;
+            const mBrowser = String(m.origin_browser_key || m.origin_browser_short || '').toLowerCase();
+            if (!mBrowser || !mBrowser.includes(id.browser_key)) return m;
+            if (m.origin_device_id && id.device_id && m.origin_device_id !== id.device_id) {
+              return m;
+            }
+            changed = true;
+            return {
+              ...m,
+              origin_device_id: m.origin_device_id || id.device_id,
+              origin_device_alias: id.device_alias,
+              origin_license: id.origin_license || m.origin_license,
+            };
+          });
+          return changed ? { ...tpl, media: nextMedia } : tpl;
+        })
+      );
+    };
+    const onCascadeDone = () => {
+      hydrateAppData();
+    };
+    window.addEventListener('ap-fbd:identity-alias-updated', onAliasUpdated);
+    window.addEventListener('ap-fbd:identity-cascade-done', onCascadeDone);
+    return () => {
+      window.removeEventListener('ap-fbd:identity-alias-updated', onAliasUpdated);
+      window.removeEventListener('ap-fbd:identity-cascade-done', onCascadeDone);
+    };
+  }, [hydrateAppData]);
+
   // Real-time sync across Web Dashboard tab & Extension Side Panel (strictly scoped by user_id)
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase || !userId) return;

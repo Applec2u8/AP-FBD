@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { AlertOctagon, CheckCircle2, X, Film } from 'lucide-react';
 import HeaderBar from './components/HeaderBar';
+import IdentityCascadeBanner from './components/IdentityCascadeBanner';
 import HeroBanner from './components/HeroBanner';
 import ExtensionModal from './components/ExtensionModal';
 import PostPreviewModal from './components/PostPreviewModal';
@@ -888,11 +889,32 @@ export default function App() {
   );
 
   const handleResumeRun = useCallback(
-    (runId) => {
-      updateJobRunStatus(runId, 'running');
+    async (runId) => {
+      const targetRun = jobRuns.find((r) => r.id === runId);
+      const items = Array.isArray(targetRun?.items) ? targetRun.items : [];
+
+      // Skip any item stuck in `running` when resuming so the queue never hangs;
+      // `failed` / `paused` items stay untouched unless user explicitly clicks Retry.
+      for (const it of items) {
+        if (it.status === 'running') {
+          await updateJobItemStatus(runId, it.id, 'skipped', 'skipped_stuck_on_resume');
+        }
+      }
+
+      const hasPendingLeft = items.some((it) => it.status === 'pending');
+      if (items.length > 0 && !hasPendingLeft) {
+        await updateJobRunStatus(runId, 'completed');
+        notify({
+          type: 'info',
+          title: 'ไม่มีคิวที่รอดำเนินการต่อ — ข้ามรายการที่ค้าง/ล้มเหลวแล้ว',
+        });
+        return;
+      }
+
+      await updateJobRunStatus(runId, 'running');
       if (extensionConnected) sendControlCommand('resume', runId);
     },
-    [updateJobRunStatus, extensionConnected, sendControlCommand]
+    [jobRuns, updateJobRunStatus, updateJobItemStatus, extensionConnected, sendControlCommand, notify]
   );
 
   const handleStopRun = useCallback(
@@ -1394,7 +1416,7 @@ export default function App() {
 
   return (
     <UploadManagerProvider onSaveTemplateRecord={guardedSaveTemplate} onNotify={notify}>
-      <div className="min-h-screen overflow-x-clip bg-[#f0f2f5] pt-[72px] pb-24 sm:pt-[80px] lg:pt-[84px] lg:pb-12">
+      <div className="min-h-screen overflow-x-clip bg-[#f0f2f5] pt-[calc(var(--site-header-height,84px)+10px)] pb-24 lg:pb-12">
       <HeaderBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -1521,6 +1543,8 @@ export default function App() {
       )}
 
       {/* Main Workspace Panel */}
+      <IdentityCascadeBanner />
+
       <main
         ref={mainRef}
         className="mx-auto mt-3 max-w-[1320px] scroll-mt-24 px-2.5 sm:mt-4 sm:px-5 lg:scroll-mt-24"

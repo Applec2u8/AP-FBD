@@ -1116,7 +1116,12 @@ async function handleControlCommand(payload) {
   }
 
   if (command === 'pause') controlState.paused = true;
-  if (command === 'resume') controlState.paused = false;
+  if (command === 'resume') {
+    controlState.paused = false;
+    controlState.wakeNow = true;
+    activeVideoGuardState.active = false;
+    activeVideoGuardState.forceStopped = false;
+  }
   if (command === 'stop') {
     await releaseAllActiveGuardsAndLocks(runId);
   }
@@ -1255,6 +1260,41 @@ let activeDashboardTabId = null;
 const localMediaRequesterTabs = new Map(); // requestId -> groupTabId
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'FETCH_REMOTE_MEDIA') {
+    const { url, isVideo, label } = message.payload || {};
+    const timeoutMs = isVideo ? 60000 : 20000;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    fetch(url, { signal: controller.signal })
+      .then(async (res) => {
+        clearTimeout(timer);
+        if (!res.ok) {
+          sendResponse({ ok: false, error: `HTTP ${res.status}` });
+          return;
+        }
+        const buf = await res.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = '';
+        const chunkSize = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+        }
+        const base64 = btoa(binary);
+        const mimeType = res.headers.get('content-type') || (isVideo ? 'video/mp4' : 'image/png');
+        sendResponse({ ok: true, base64, mimeType });
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        const isTimeout = err?.name === 'AbortError';
+        sendResponse({
+          ok: false,
+          error: isTimeout
+            ? `timeout_${timeoutMs / 1000}s`
+            : err?.message || `fetch_failed (${label || url})`,
+        });
+      });
+    return true;
+  }
   if (message?.type === 'START_QUEUE') {
     if (sender.tab?.id) activeDashboardTabId = sender.tab.id;
     if (sender.tab?.windowId) activeDashboardWindowId = sender.tab.windowId;

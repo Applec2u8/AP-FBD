@@ -723,7 +723,14 @@ export default function CampaignsTab({
                           onClick={async () => {
                             setControlBusyId(`resume-${run.id}`);
                             try {
-                              await onResumeRun(run.id);
+                              await Promise.race([
+                                Promise.resolve(onResumeRun(run.id)),
+                                new Promise((_, reject) =>
+                                  setTimeout(() => reject(new Error('Resume timeout (10s)')), 10000)
+                                ),
+                              ]);
+                            } catch (err) {
+                              console.warn('[AP-FBD] Resume error:', err?.message);
                             } finally {
                               setControlBusyId(null);
                             }

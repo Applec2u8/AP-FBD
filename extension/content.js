@@ -577,15 +577,46 @@ async function fetchMediaWithTimeoutAndRetry(url, headers, isVideo, label) {
     } catch (err) {
       clearTimeout(timer);
       const isTimeout = err?.name === 'AbortError';
-      if (attempt < maxAttempts) {
-        await sleep(1000);
+      if (attempt < maxAttempts && !isTimeout) {
+        await sleep(800);
         continue;
+      }
+      // Fallback: ask Extension background worker to fetch URL (bypasses Facebook page CORS)
+      try {
+        const bgRes = await new Promise((resolve) => {
+          const fallbackTimer = setTimeout(
+            () => resolve({ ok: false, error: 'bg_fetch_timeout' }),
+            isVideo ? 65000 : 25000
+          );
+          chrome.runtime.sendMessage(
+            { type: 'FETCH_REMOTE_MEDIA', payload: { url, isVideo, label } },
+            (resp) => {
+              clearTimeout(fallbackTimer);
+              if (chrome.runtime.lastError) {
+                resolve({ ok: false, error: chrome.runtime.lastError.message });
+              } else {
+                resolve(resp || { ok: false, error: 'empty_bg_response' });
+              }
+            }
+          );
+        });
+        if (bgRes?.ok && bgRes.base64) {
+          const binStr = atob(bgRes.base64);
+          const bytes = new Uint8Array(binStr.length);
+          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+          return {
+            ok: true,
+            blob: new Blob([bytes], { type: bgRes.mimeType || (isVideo ? 'video/mp4' : 'image/png') }),
+          };
+        }
+      } catch {
+        // Fall through to clear error below
       }
       return {
         ok: false,
         error: isTimeout
-          ? `media_${kindLabel}_timeout (ดึง${isVideo ? 'วิดีโอ' : 'รูป'} ${label} เกิน ${timeoutMs / 1000}s)`
-          : `media_load_error (${label}): ${err.message}`,
+          ? `media_${kindLabel}_timeout (ดึง${isVideo ? 'วิดีโอ' : 'รูป'} ${label} เกิน ${timeoutMs / 1000}s — ลองอัปโหลดไฟล์ Local แทน)`
+          : `media_load_error (${label}): ${err.message} (ลิงก์อาจติด CORS/บล็อกข้ามโดเมน — แนะนำให้อัปโหลดไฟล์ Local แทน)`,
       };
     }
   }

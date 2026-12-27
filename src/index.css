@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 :root {
+  --site-header-height: 84px;
+  --app-header-offset: 84px;
   --page-bg: #f0f2f5;
   --frame: #1877f2;
   --frame-deep: #1c1e21;

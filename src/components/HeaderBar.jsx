@@ -14,6 +14,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import LanguageSwitcher from './LanguageSwitcher';
+import DeviceIdentityBadge from './DeviceIdentityBadge';
 import { useI18n } from '../contexts/I18nContext';
 import { LATEST_EXTENSION_VERSION, compareVersions } from '../config/extension';
 
@@ -41,8 +42,34 @@ export default function HeaderBar({
   const { t } = useI18n();
   const [scrolled, setScrolled] = useState(false);
   const [hoveredTabId, setHoveredTabId] = useState(null);
+  const headerRef = useRef(null);
   const hoverOpenTimerRef = useRef(null);
   const hoverCloseTimerRef = useRef(null);
+
+  // Publish exact rendered HeaderBar height to --app-header-offset for true sticky positioning
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const syncOffset = () => {
+      const rect = el.getBoundingClientRect();
+      const h = Math.ceil(rect.bottom || rect.height);
+      if (h > 0) {
+        document.documentElement.style.setProperty('--site-header-height', `${h}px`);
+        document.documentElement.style.setProperty('--app-header-offset', `${h}px`);
+      }
+    };
+    syncOffset();
+    let ro;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(syncOffset);
+      ro.observe(el);
+    }
+    window.addEventListener('resize', syncOffset);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncOffset);
+    };
+  }, [scrolled]);
 
   const handleNavEnter = (tabId) => {
     clearTimeout(hoverCloseTimerRef.current);
@@ -88,17 +115,18 @@ export default function HeaderBar({
   return (
     <>
       <header
-        className={`fixed inset-x-0 top-0 z-40 px-2.5 sm:px-4 lg:px-5 transition-[padding] duration-200 ease-out ${scrolled ? 'pt-1.5 lg:pt-2' : 'pt-2.5 sm:pt-3'
+        ref={headerRef}
+        className={`fixed inset-x-0 top-0 z-40 px-2 sm:px-3.5 lg:px-4 transition-[padding] duration-200 ease-out ${scrolled ? 'pt-1.5 lg:pt-2' : 'pt-2 sm:pt-2.5'
           }`}
       >
         <div
-          className={`mx-auto flex max-w-[1320px] items-center justify-between gap-2 rounded-2xl border bg-white/95 backdrop-blur-md transition-[shadow,border-color,padding,background-color] duration-200 ease-out lg:rounded-full ${scrolled
-            ? 'border-[#dadde1] px-3 py-1.5 shadow-md lg:px-3.5 lg:py-1.5'
-            : 'border-[#dadde1] px-3 py-2 shadow-sm lg:px-4 lg:py-2'
+          className={`mx-auto flex max-w-[1320px] items-center justify-between gap-1.5 overflow-hidden rounded-2xl border bg-white/95 backdrop-blur-md transition-[shadow,border-color,padding,background-color] duration-200 ease-out sm:gap-2 lg:rounded-full ${scrolled
+            ? 'border-[#dadde1] px-2.5 py-1.5 shadow-md lg:px-3 lg:py-1.5'
+            : 'border-[#dadde1] px-2.5 py-1.5 shadow-sm sm:px-3 sm:py-2 lg:px-3.5 lg:py-1.5'
             }`}
         >
           {/* Left: AP-FBD Logo Mark + Wordmark + DB Badge */}
-          <div className="flex min-w-0 shrink-0 items-center gap-2 sm:gap-2.5">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#f0f2f5] p-1 ring-1 ring-[#dadde1] sm:h-9 sm:w-9 sm:rounded-2xl xl:h-10 xl:w-10">
               <img
                 src="/logo.png"
@@ -153,12 +181,15 @@ export default function HeaderBar({
                   </span>
                 </button>
               </div>
-              <p
-                className={`hidden overflow-hidden whitespace-nowrap text-[11px] leading-tight text-[#65676b] transition-[max-height,opacity] duration-200 2xl:block ${scrolled ? 'max-h-0 opacity-0' : 'max-h-4 opacity-100'
-                  }`}
-              >
-                {t('header.subtitle')}
-              </p>
+              <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                <DeviceIdentityBadge />
+                <p
+                  className={`hidden max-w-[180px] truncate overflow-hidden whitespace-nowrap text-[11px] leading-tight text-[#65676b] transition-[max-height,opacity] duration-200 2xl:block ${scrolled ? 'max-h-0 opacity-0' : 'max-h-4 opacity-100'
+                    }`}
+                >
+                  {t('header.subtitle')}
+                </p>
+              </div>
             </div>
           </div>
 
@@ -168,7 +199,7 @@ export default function HeaderBar({
           <nav
             aria-label="Primary navigation"
             onMouseLeave={handleNavLeave}
-            className="hidden min-w-0 items-center justify-center gap-1 rounded-full border border-[#dadde1] bg-[#f0f2f5] p-1 lg:flex"
+            className="hidden min-w-0 shrink items-center justify-center gap-0.5 overflow-hidden rounded-full border border-[#dadde1] bg-[#f0f2f5] p-1 lg:flex"
           >
             {TAB_ITEMS.map((tab) => {
               const Icon = tab.icon;
@@ -184,18 +215,18 @@ export default function HeaderBar({
                   onFocus={() => setHoveredTabId(tab.id)}
                   onBlur={handleNavLeave}
                   onClick={() => onTabChange(tab.id, true)}
-                  className={`flex shrink-0 items-center rounded-full px-2.5 py-1.5 text-sm font-medium transition-[background-color,color,padding,box-shadow] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] xl:px-3.5 ${isActive
+                  className={`flex shrink-0 items-center whitespace-nowrap rounded-full px-2 py-1.5 text-[12px] font-medium transition-[background-color,color,padding,box-shadow] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] xl:px-2.5 xl:text-[13px] ${isActive
                     ? 'bg-[#1877f2] text-white shadow-sm'
                     : isHovered
                       ? 'bg-white text-[#050505] shadow-xs'
                       : 'text-[#65676b] hover:bg-white/80 hover:text-[#050505]'
                     }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
+                  <Icon className="h-3.5 w-3.5 shrink-0 xl:h-4 xl:w-4" />
                   <span
                     className={`grid transition-[grid-template-columns,opacity,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${expanded
-                      ? 'ml-1.5 grid-cols-[1fr] opacity-100'
-                      : 'ml-0 grid-cols-[0fr] opacity-0 xl:ml-1.5 xl:grid-cols-[1fr] xl:opacity-100'
+                      ? 'ml-1 grid-cols-[1fr] opacity-100'
+                      : 'ml-0 grid-cols-[0fr] opacity-0 xl:ml-1 xl:grid-cols-[1fr] xl:opacity-100'
                       }`}
                   >
                     <span className="overflow-hidden whitespace-nowrap">
@@ -207,8 +238,8 @@ export default function HeaderBar({
             })}
           </nav>
 
-          {/* Right: Language Switcher + Extension Button + Login/Logout */}
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {/* Right: Language Switcher + Extension Status Dot + Login/Logout */}
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             <LanguageSwitcher />
 
             {extensionConnected ? (() => {
@@ -224,43 +255,33 @@ export default function HeaderBar({
                           current: extensionVersion || '?',
                           latest: LATEST_EXTENSION_VERSION,
                         })
-                      : t('header.extConnected')
+                      : `${t('header.extConnected')}${extensionVersion ? ` (v${extensionVersion})` : ''}`
                   }
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-semibold transition sm:gap-1.5 sm:px-2.5 2xl:px-3 ${
+                  className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-1.5 text-xs font-semibold transition sm:px-2.5 ${
                     extOutdated
                       ? 'border-[#f59e0b]/50 bg-[#fffbeb] text-[#b45309] hover:bg-[#fef3c7]'
-                      : 'border-[#31a24c]/30 bg-[#31a24c]/10 text-[#31a24c] hover:bg-[#31a24c]/15'
+                      : 'border-[#31a24c]/30 bg-[#31a24c]/10 text-[#1b7a34] hover:bg-[#31a24c]/15'
                   }`}
                 >
-                  {extOutdated ? (
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-[#d97706]" />
-                  ) : (
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  )}
-                  <span className="hidden 2xl:inline">
-                    {extOutdated
-                      ? t('extensionModal.versionMismatchHeader', { latest: LATEST_EXTENSION_VERSION })
-                      : t('header.extConnected')}
-                  </span>
-                  {extensionVersion && (
-                    <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px]">
-                      v{extensionVersion}
-                    </span>
-                  )}
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      extOutdated ? 'bg-[#d97706]' : 'bg-[#31a24c]'
+                    }`}
+                  />
+                  <span className="hidden whitespace-nowrap sm:inline">Extension</span>
+                  <Puzzle className="h-3.5 w-3.5 shrink-0 sm:hidden" />
                 </button>
               );
             })() : (
               <button
                 type="button"
                 onClick={onOpenExtensionModal}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#1877f2] px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#166fe5] sm:gap-1.5 sm:px-3"
+                title={`${t('header.extAdd')} (${t('header.extOneTime')})`}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#dadde1] bg-[#f8fafc] px-2 py-1.5 text-xs font-semibold text-[#4b5563] transition hover:bg-[#e4e6eb] hover:text-[#050505] sm:px-2.5"
               >
-                <Puzzle className="h-4 w-4 shrink-0" />
-                <span className="hidden sm:inline lg:hidden xl:inline">{t('header.extAdd')}</span>
-                <span className="sm:hidden lg:inline xl:hidden">Ext</span>
-                <span className="hidden rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-medium 2xl:inline">
-                  {t('header.extOneTime')}
-                </span>
+                <span className="h-2 w-2 shrink-0 rounded-full bg-[#9ca3af]" />
+                <span className="hidden whitespace-nowrap sm:inline">Extension</span>
+                <Puzzle className="h-3.5 w-3.5 shrink-0 sm:hidden" />
               </button>
             )}
 
