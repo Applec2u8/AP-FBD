@@ -8,7 +8,7 @@ create table if not exists public.browser_extensions (
   store_url text,
   status text not null default 'pending' check (status in ('pending', 'published', 'hidden')),
   is_recommended boolean not null default false,
-  latest_version text not null default '1.2.4',
+  latest_version text not null default '1.2.5',
   sort_order integer not null default 0,
   updated_at timestamptz not null default now()
 );
@@ -23,6 +23,6 @@ create policy "Public read browser extensions"
 
 insert into public.browser_extensions (id, browser, display_name, store_url, status, is_recommended, latest_version, sort_order)
 values
-  ('edge', 'edge', 'Microsoft Edge', null, 'pending', true, '1.2.4', 1),
-  ('chrome', 'chrome', 'Google Chrome', null, 'pending', false, '1.2.4', 2)
+  ('edge', 'edge', 'Microsoft Edge', null, 'pending', true, '1.2.5', 1),
+  ('chrome', 'chrome', 'Google Chrome', null, 'pending', false, '1.2.5', 2)
 on conflict (id) do nothing;

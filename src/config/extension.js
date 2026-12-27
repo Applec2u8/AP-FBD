@@ -1,6 +1,6 @@
 // Single source of truth for the latest Browser Extension version shipped in /public/ap-fbd-extension.zip.
 // Keep in sync with extension/manifest.json ("version").
-export const LATEST_EXTENSION_VERSION = '1.2.4';
+export const LATEST_EXTENSION_VERSION = '1.2.5';
 
 // Default fallback configuration used when Supabase `public.browser_extensions`
 // is unavailable, returns empty rows, or has store_url = null / status != 'published'.

@@ -118,7 +118,13 @@ export default function ExtensionModal({
 
   const recommendedEntry =
     storeEntries.find((e) => e.is_recommended) || storeEntries[0] || DEFAULT_BROWSER_EXTENSIONS[0];
-  const latestVersion = recommendedEntry?.latest_version || LATEST_EXTENSION_VERSION;
+  const dbLatestVersion = recommendedEntry?.latest_version || '';
+  // Always use the HIGHER version between the web app bundle (`LATEST_EXTENSION_VERSION`)
+  // and Supabase `browser_extensions.latest_version` so HeaderBar and Modal stay consistent.
+  const latestVersion =
+    dbLatestVersion && compareVersions(dbLatestVersion, LATEST_EXTENSION_VERSION) > 0
+      ? dbLatestVersion
+      : LATEST_EXTENSION_VERSION;
   const isOutdated = connected && compareVersions(extensionVersion, latestVersion) < 0;
   const isUpToDate = connected && compareVersions(extensionVersion, latestVersion) >= 0;
 

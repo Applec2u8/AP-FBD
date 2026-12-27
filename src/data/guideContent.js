@@ -34,7 +34,7 @@ export const GUIDE_CONTENT = {
         limitDesc:
           'Your computer and Chrome browser must stay open (and logged in to Facebook) while posting. The extension cannot post while your PC is turned off.',
         steps: [
-          { n: '1', title: 'Sign in & Install Extension', desc: 'Sign in with your account so your data is strictly isolated by user_id, then install/connect the AP-FBD Chrome Extension (v1.2.4+).' },
+          { n: '1', title: 'Sign in & Install Extension', desc: 'Sign in with your account so your data is strictly isolated by user_id, then install/connect the AP-FBD Chrome Extension (v1.2.5+).' },
           { n: '2', title: 'Open Side Panel', desc: 'Click the AP-FBD icon in Chrome toolbar to open the dashboard side-by-side next to Facebook Groups.' },
           { n: '3', title: 'Build → Group → Relay → Run', desc: 'Create a Template, import Facebook Group URLs, configure Delay & Anti-Spam in Relay & Settings, then launch.' },
         ],
@@ -217,7 +217,7 @@ export const GUIDE_CONTENT = {
         limitDesc:
           'ต้องเปิดคอมพิวเตอร์และเบราว์เซอร์ Chrome (ที่ล็อกอินบัญชี Facebook ไว้) ระหว่างที่ระบบกำลังโพสต์ ไม่สามารถรันเองตอนปิดเครื่องได้',
         steps: [
-          { n: '1', title: 'เข้าสู่ระบบและเชื่อมต่อ Extension', desc: 'ล็อกอินบัญชีของคุณเพื่อแยกข้อมูลรายผู้ใช้ จากนั้นติดตั้ง/กด Reload Chrome Extension (v1.2.4+)' },
+          { n: '1', title: 'เข้าสู่ระบบและเชื่อมต่อ Extension', desc: 'ล็อกอินบัญชีของคุณเพื่อแยกข้อมูลรายผู้ใช้ จากนั้นติดตั้ง/กด Reload Chrome Extension (v1.2.5+)' },
           { n: '2', title: 'เปิดใช้งานผ่าน Side Panel', desc: 'กดไอคอน AP-FBD บนแถบ Chrome เพื่อเปิดหน้าควบคุมคู่กับหน้าต่าง Facebook Group ทางด้านข้าง' },
           { n: '3', title: 'ขั้นตอนหลัก 4 สเต็ป', desc: 'สร้าง Template → นำเข้า URL กลุ่ม → ตั้งค่า Delay & Anti-Spam ใน Relay & Settings → กดเริ่มดำเนินการ' },
         ],
@@ -400,7 +400,7 @@ export const GUIDE_CONTENT = {
         limitDesc:
           'ຕ້ອງເປີດຄອມພິວເຕີ ແລະ ບຣາວເຊີ Chrome (ທີ່ລັອກອິນບັນຊີ Facebook ໄວ້) ລະຫວ່າງທີ່ລະບົບກຳລັງໂພສ ບໍ່ສາມາດຮັນເອງຕອນປິດເຄື່ອງໄດ້',
         steps: [
-          { n: '1', title: 'ເຂົ້າສູ່ລະບົບ ແລະ ເຊື່ອມຕໍ່ Extension', desc: 'ລັອກອິນບັນຊີຂອງທ່ານເພື່ອແຍກຂໍ້ມູນ ຈາກນັ້ນຕິດຕັ້ງ/ກົດ Reload Chrome Extension (v1.2.4+)' },
+          { n: '1', title: 'ເຂົ້າສູ່ລະບົບ ແລະ ເຊື່ອມຕໍ່ Extension', desc: 'ລັອກອິນບັນຊີຂອງທ່ານເພື່ອແຍກຂໍ້ມູນ ຈາກນັ້ນຕິດຕັ້ງ/ກົດ Reload Chrome Extension (v1.2.5+)' },
           { n: '2', title: 'ເປີດໃຊ້ງານຜ່ານ Side Panel', desc: 'ກົດໄອຄອນ AP-FBD ເທິງແຖບ Chrome ເພື່ອເປີດໜ້າຄວບຄຸມຄູ່ກັບໜ້າຕ່າງ Facebook Group' },
           { n: '3', title: 'ຂັ້ນຕອນຫຼັກ 4 ສະເຕັບ', desc: 'ສ້າງ Template → ນຳເຂົ້າ URL ກຸ່ມ → ຕັ້ງຄ່າ Delay & Anti-Spam → ກົດເລີ່ມດຳເນີນການ' },
         ],
