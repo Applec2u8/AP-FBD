@@ -31,6 +31,7 @@ import {
   Globe,
 } from 'lucide-react';
 import { useI18n } from '../contexts/I18nContext';
+import { inferMediaSourceType } from '../utils/localMediaStore';
 
 function SortableMediaItem({
   item,
@@ -70,8 +71,9 @@ function SortableMediaItem({
     return `${item.url}${sep}r=${retryTick}`;
   })();
 
+  const sourceType = inferMediaSourceType(item);
   const isUnresolvedLocal =
-    item.source === 'local' && (!item.url || String(item.url).startsWith('local://'));
+    sourceType === 'local' && (!item.url || String(item.url).startsWith('local://'));
   const localStatus = item.local_status || null;
   const isOriginMismatch = isUnresolvedLocal && localStatus === 'missing_origin_mismatch';
   const isPermissionRequired = isUnresolvedLocal && localStatus === 'permission_required';
@@ -129,13 +131,29 @@ function SortableMediaItem({
         </div>
       )}
 
-      {/* Local origin badge */}
-      {!item.uploading && item.source === 'local' && (
+      {/* True per-item source_type badge: Local (green) / URL (blue) / MEGA (purple) */}
+      {!item.uploading && (
         <div
-          title={item.origin_label || t('mediaSource.localFileOrigin')}
-          className="absolute bottom-11 left-2 z-10 inline-flex items-center gap-1 rounded-full bg-[#1b6e2d]/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs"
+          title={
+            sourceType === 'url'
+              ? item.url || t('mediaSource.urlOriginLabel')
+              : sourceType === 'mega'
+                ? 'Cloud (MEGA)'
+                : item.origin_label || t('mediaSource.localFileOrigin')
+          }
+          className={`absolute bottom-11 left-2 z-10 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs ${
+            sourceType === 'url'
+              ? 'bg-[#1877f2]/95'
+              : sourceType === 'mega'
+                ? 'bg-[#7c3aed]/95'
+                : 'bg-[#1b6e2d]/90'
+          }`}
         >
-          Local
+          {sourceType === 'url'
+            ? t('mediaSource.badgeUrl')
+            : sourceType === 'mega'
+              ? t('mediaSource.badgeMega')
+              : 'Local'}
         </div>
       )}
 
@@ -200,16 +218,18 @@ function SortableMediaItem({
               <>
                 <AlertTriangle className="h-6 w-6 text-[#e41e3f]" />
                 <p className="text-[11px] font-semibold leading-tight text-[#050505]">
-                  {item.source === 'local'
+                  {sourceType === 'local'
                     ? t('mediaSource.fileDeletedTitle')
                     : item.type === 'video'
                       ? t('mediaSource.loadVideoFailed')
                       : t('mediaSource.loadImageFailed')}
                 </p>
                 <p className="text-[10px] leading-snug text-[#65676b]">
-                  {item.source === 'local'
+                  {sourceType === 'local'
                     ? t('mediaSource.fileDeletedShort')
-                    : t('mediaSource.cloudErrorShort')}
+                    : sourceType === 'url'
+                      ? t('mediaSource.urlOriginLabel')
+                      : t('mediaSource.cloudErrorShort')}
                 </p>
                 <button
                   type="button"
@@ -292,6 +312,7 @@ export default function MediaSortableGrid({
   onChange,
   onRetryLocal,
   onRegrantPermission,
+  leadingSlot = null,
 }) {
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
@@ -319,7 +340,7 @@ export default function MediaSortableGrid({
     onChange(reindex(sorted.filter((i) => i.id !== id)));
   };
 
-  if (sorted.length === 0) {
+  if (sorted.length === 0 && !leadingSlot) {
     return (
       <div className="rounded-2xl border border-dashed border-[#dadde1] bg-[#f0f2f5]/50 py-8 text-center text-xs text-[#65676b]">
         ยังไม่มีรูปภาพหรือวิดีโอ — อัปโหลดได้ไม่จำกัดจำนวนไฟล์ แล้วลากจัดเรียงลำดับได้ทันที
@@ -335,6 +356,7 @@ export default function MediaSortableGrid({
     >
       <SortableContext items={sorted.map((i) => i.id)} strategy={rectSortingStrategy}>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          {leadingSlot}
           {sorted.map((item, idx) => (
             <SortableMediaItem
               key={item.id}

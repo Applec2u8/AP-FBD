@@ -541,20 +541,69 @@ export function blobToDataUrl(blob) {
   });
 }
 
+export function inferMediaSourceType(item) {
+  if (!item || typeof item !== 'object') return 'local';
+  const explicit = String(item.source_type || '').toLowerCase().trim();
+  const provider = String(item.storage_provider || '').toLowerCase().trim();
+  const source = String(item.source || '').toLowerCase().trim();
+  const url = String(item.url || '').trim();
+  const storagePath = String(item.storage_path || '').trim();
+
+  // 1) MEGA / Cloud storage
+  if (
+    explicit === 'mega' ||
+    explicit === 'cloud' ||
+    provider === 'mega' ||
+    source === 'mega' ||
+    source === 'cloud' ||
+    url.includes('/functions/v1/mega-storage') ||
+    storagePath.startsWith('AP-FBD/')
+  ) {
+    return 'mega';
+  }
+
+  // 2) External web URL / Google Drive (even when Template primary mode is Local!)
+  if (explicit === 'url' || provider === 'url' || source === 'url') {
+    return 'url';
+  }
+  if (/^https?:\/\//i.test(url)) {
+    return 'url';
+  }
+
+  // 3) Local browser file (IndexedDB blob / FileSystemHandle / local:// / blob:)
+  return 'local';
+}
+
+const MISSING_POLICY_PREFIX = 'ap_fbd_missing_policy_v1';
+
+function getMissingPolicyStorageKey(userId, templateId) {
+  return `${userId ? `ap_fbd_u_${userId}_` : ''}${MISSING_POLICY_PREFIX}_${templateId || 'default'}`;
+}
+
+export function getMissingMediaPolicy(userId, templateId) {
+  if (typeof localStorage === 'undefined' || !templateId) return 'pause';
+  try {
+    const val = localStorage.getItem(getMissingPolicyStorageKey(userId, templateId));
+    return val === 'skip' ? 'skip' : 'pause';
+  } catch {
+    return 'pause';
+  }
+}
+
+export function setMissingMediaPolicy(userId, templateId, policy) {
+  if (typeof localStorage === 'undefined' || !templateId) return;
+  try {
+    const normalized = policy === 'skip' ? 'skip' : 'pause';
+    localStorage.setItem(getMissingPolicyStorageKey(userId, templateId), normalized);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function hasMegaCloudMedia(tpl) {
   const items = tpl?.media;
   if (!Array.isArray(items) || items.length === 0) return false;
-  return items.some((m) => {
-    const provider = String(m?.storage_provider || '').toLowerCase();
-    const url = String(m?.url || '');
-    const storagePath = String(m?.storage_path || '');
-    return (
-      provider === 'mega' ||
-      m?.source === 'cloud' ||
-      url.includes('/functions/v1/mega-storage') ||
-      storagePath.startsWith('AP-FBD/')
-    );
-  });
+  return items.some((m) => inferMediaSourceType(m) === 'mega');
 }
 
 export function normalizeMediaSource(tplOrSource) {

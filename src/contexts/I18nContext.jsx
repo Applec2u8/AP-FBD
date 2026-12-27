@@ -100,6 +100,12 @@ export function I18nProvider({ children }) {
       if (lower.includes('video_guard_emergency_stopped')) {
         return { label: t('campaigns.videoGuardStoppedNote'), raw: str };
       }
+      if (str.startsWith('failed_blocked:') || str.startsWith('paused_by_block:')) {
+        const payload = str.replace(/^(failed_blocked|paused_by_block):/, '');
+        const [reason = 'spam_block', snippet = ''] = payload.split('|');
+        const label = `${t('blockAlert.notePrefix')} (${reason})${snippet ? `: ${snippet.slice(0, 70)}` : ''}`;
+        return { label, raw: str };
+      }
 
       const knownKeys = [
         'extension_not_connected',

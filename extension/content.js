@@ -174,7 +174,292 @@ function findActiveComposerDialog() {
   return { dialog: null, textbox: null };
 }
 
+const BLOCK_DETECTION_RULES = {
+  rate_limit: [
+    'we limit how often',
+    'try again later',
+    'too many times',
+    'slow down',
+    'จำกัดความถี่',
+    'ลองอีกครั้งในภายหลัง',
+    'ลองใหม่อีกครั้งในภายหลัง',
+    'จຳກັດຄວາມຖີ່',
+    'ລອງໃໝ່ອີກຄັ້ງພາຍຫຼັງ',
+  ],
+  spam_block: [
+    "can't use this feature",
+    'cannot use this feature',
+    'temporarily blocked',
+    'community standards',
+    'protect the community from spam',
+    'account restricted',
+    'you’re temporarily blocked',
+    "you're temporarily blocked",
+    'ไม่สามารถใช้ฟีเจอร์นี้',
+    'ถูกบล็อกชั่วคราว',
+    'มาตรฐานชุมชน',
+    'ป้องกันชุมชนจากสแปม',
+    'บัญชีถูกจำกัด',
+    'ບໍ່ສາມາດໃຊ້ຟີເຈີນີ້',
+    'ຖືກບລັອກຊົ່ວຄາວ',
+    'ມາດຕະຖານຊຸມຊົນ',
+    'ບັນຊີຖືກຈຳກັດ',
+  ],
+  dialog_error: [
+    "couldn't post",
+    'post failed',
+    'something went wrong',
+    'โพสต์ไม่สำเร็จ',
+    'เกิดข้อผิดพลาด',
+    'ไม่สามารถโพสต์ได้',
+    'ໂພສບໍ່ສຳເລັດ',
+    'ເກີດຂໍ້ຜິດພາດ',
+  ],
+};
+
+function isWarningColor(colorStr) {
+  if (!colorStr) return false;
+  const match = String(colorStr).match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (!match) return false;
+  const r = Number(match[1]);
+  const g = Number(match[2]);
+  const b = Number(match[3]);
+  // Facebook red/orange warning text (e.g. #f02849, #e41e3f, #d97706, #ea580c, #d96b43)
+  return r >= 175 && g <= 165 && b <= 130 && r - b >= 55;
+}
+
+function classifyBlockText(rawText) {
+  const lower = String(rawText || '').toLowerCase();
+  if (!lower.trim()) return null;
+  for (const [reason, phrases] of Object.entries(BLOCK_DETECTION_RULES)) {
+    for (const phrase of phrases) {
+      if (lower.includes(phrase.toLowerCase())) {
+        return {
+          reason,
+          matchedPhrase: phrase,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function trimEvidenceText(text) {
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+}
+
+/**
+ * Multi-Signal Rate-Limit / Spam Block detector.
+ * Strictly avoids scanning `div[role="feed"]` posts so normal group content cannot cause false positives.
+ */
+function detectBlockSignal({ dialog = null, submitBtn = null } = {}) {
+  // 1) Inspect active Composer Dialog (especially inline warning text right below the Post button)
+  if (dialog && document.body.contains(dialog)) {
+    const dialogText = String(dialog.innerText || '');
+    const hit = classifyBlockText(dialogText);
+    if (hit) {
+      return {
+        blocked: true,
+        reason: hit.reason,
+        matched_text: trimEvidenceText(
+          extractSnippetAroundPhrase(dialogText, hit.matchedPhrase)
+        ),
+        group_url: location.href,
+        timestamp: Date.now(),
+      };
+    }
+
+    // Visual/structural signal: red/orange warning text positioned below the submit button
+    if (submitBtn && document.body.contains(submitBtn)) {
+      const btnRect = submitBtn.getBoundingClientRect();
+      const candidates = dialog.querySelectorAll('span, div, p');
+      for (const el of candidates) {
+        if (el.children.length > 3) continue;
+        const txt = String(el.innerText || '').trim();
+        if (txt.length < 16 || txt.length > 350) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.top < btnRect.bottom - 4) continue;
+        const style = window.getComputedStyle(el);
+        if (isWarningColor(style.color)) {
+          const lower = txt.toLowerCase();
+          if (
+            lower.includes('give feedback') ||
+            lower.includes('learn more') ||
+            lower.includes('limit') ||
+            lower.includes('spam') ||
+            lower.includes('blocked') ||
+            lower.includes('try again') ||
+            lower.includes('ส่งข้อเสนอแนะ') ||
+            lower.includes('จำกัด') ||
+            lower.includes('สแปม') ||
+            lower.includes('บล็อก')
+          ) {
+            return {
+              blocked: true,
+              reason: lower.includes('limit') || lower.includes('try again') ? 'rate_limit' : 'spam_block',
+              matched_text: trimEvidenceText(txt),
+              group_url: location.href,
+              timestamp: Date.now(),
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // 2) Inspect alert dialogs, alerts, and toast/status overlays outside the feed
+  const alertContainers = document.querySelectorAll(
+    'div[role="alertdialog"], div[role="alert"], div[role="dialog"]'
+  );
+  for (const el of alertContainers) {
+    if (el === dialog || isInsideFeedPost(el)) continue;
+    const text = String(el.innerText || '').trim();
+    if (!text) continue;
+    const hit = classifyBlockText(text);
+    if (hit) {
+      return {
+        blocked: true,
+        reason: hit.reason,
+        matched_text: trimEvidenceText(
+          extractSnippetAroundPhrase(text, hit.matchedPhrase)
+        ),
+        group_url: location.href,
+        timestamp: Date.now(),
+      };
+    }
+  }
+
+  return null;
+}
+
+function extractSnippetAroundPhrase(fullText, phrase) {
+  const raw = String(fullText || '').replace(/\s+/g, ' ').trim();
+  const idx = raw.toLowerCase().indexOf(String(phrase || '').toLowerCase());
+  if (idx === -1) return raw.slice(0, 180);
+  const start = Math.max(0, idx - 24);
+  const end = Math.min(raw.length, idx + phrase.length + 140);
+  return raw.slice(start, end);
+}
+
+function showFacebookBlockBanner(evidence, locale = 'th') {
+  const existing = document.getElementById('ap-fbd-block-alert-banner');
+  if (existing) existing.remove();
+
+  const titles = {
+    en: 'Facebook Rate-Limit / Spam Block Detected — Queue Paused',
+    th: 'Facebook ติดลิมิต/สแปม — หยุดคิวอัตโนมัติแล้ว',
+    lo: 'Facebook ຕິດລິມິດ/ສະແປມ — ຢຸດຄິວອັດຕະໂນມັດແລ້ວ',
+  };
+  const closeLabels = { en: 'Dismiss', th: 'ปิดแจ้งเตือน', lo: 'ປິດແຈ້ງເຕືອນ' };
+
+  const banner = document.createElement('div');
+  banner.id = 'ap-fbd-block-alert-banner';
+  banner.style.cssText =
+    'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483646;display:flex;align-items:flex-start;gap:12px;max-width:560px;width:calc(100% - 24px);padding:12px 16px;border-radius:16px;background:#b91c1c;color:#fff;font-family:system-ui,-apple-system,sans-serif;font-size:12px;box-shadow:0 16px 40px rgba(0,0,0,0.45);border:1px solid rgba(255,255,255,0.28);';
+
+  const body = document.createElement('div');
+  body.style.cssText = 'flex:1;min-width:0;line-height:1.4;';
+  const titleEl = document.createElement('strong');
+  titleEl.textContent = titles[locale] || titles.th;
+  titleEl.style.cssText = 'display:block;font-size:13px;font-weight:700;margin-bottom:2px;';
+  const textEl = document.createElement('span');
+  textEl.textContent = evidence?.matched_text || evidence?.reason || '';
+  textEl.style.cssText = 'display:block;font-size:11px;opacity:0.95;word-break:break-word;';
+  body.appendChild(titleEl);
+  body.appendChild(textEl);
+
+  const dismissBtn = document.createElement('button');
+  dismissBtn.type = 'button';
+  dismissBtn.textContent = closeLabels[locale] || closeLabels.th;
+  dismissBtn.style.cssText =
+    'flex-shrink:0;border:none;border-radius:999px;background:rgba(255,255,255,0.22);color:#fff;font-size:11px;font-weight:700;padding:5px 11px;cursor:pointer;white-space:nowrap;';
+  dismissBtn.addEventListener('click', () => banner.remove());
+
+  banner.appendChild(body);
+  banner.appendChild(dismissBtn);
+  document.body.appendChild(banner);
+}
+
+/**
+ * Watches the DOM immediately after clicking Post using BOTH MutationObserver + short polling
+ * to catch Facebook rate-limit / spam-block / dialog errors before ever marking success.
+ */
+function watchPostResult(dialog, submitBtn, isVideoQueue, locale) {
+  return new Promise((resolve) => {
+    const maxMs = isVideoQueue ? 22000 : 12000;
+    const startAt = Date.now();
+    let settled = false;
+    let observer = null;
+    let timer = null;
+
+    const finish = (outcome) => {
+      if (settled) return;
+      settled = true;
+      try {
+        observer?.disconnect();
+      } catch {
+        // ignore
+      }
+      if (timer) clearInterval(timer);
+      resolve(outcome);
+    };
+
+    const inspect = () => {
+      if (videoGuardForceStopped) {
+        finish({ ok: false, forceStopped: true });
+        return;
+      }
+
+      const block = detectBlockSignal({ dialog, submitBtn });
+      if (block) {
+        showFacebookBlockBanner(block, locale);
+        finish({ ok: false, spamDetected: true, blockEvidence: block });
+        return;
+      }
+
+      if (!document.body.contains(dialog)) {
+        // Wait 600ms after dialog closes to verify no post-close alert/toast pops up
+        setTimeout(() => {
+          const postBlock = detectBlockSignal({ dialog: null, submitBtn: null });
+          if (postBlock) {
+            showFacebookBlockBanner(postBlock, locale);
+            finish({ ok: false, spamDetected: true, blockEvidence: postBlock });
+          } else {
+            finish({ ok: true, closed: true });
+          }
+        }, 600);
+        return;
+      }
+
+      if (Date.now() - startAt >= maxMs) {
+        finish({ ok: true, closed: false });
+      }
+    };
+
+    try {
+      observer = new MutationObserver(() => {
+        inspect();
+      });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    } catch {
+      // MutationObserver fallback handled by polling interval below
+    }
+
+    timer = setInterval(inspect, 300);
+    inspect();
+  });
+}
+
 function detectSpamOrLogoutDialog() {
+  const block = detectBlockSignal();
+  if (block) return true;
   const bodyText = (document.body?.innerText || '').toLowerCase();
   return FB_SELECTORS.spamOrSecurityKeywords.some((kw) =>
     bodyText.includes(kw.toLowerCase())
@@ -442,7 +727,13 @@ async function attachMediaToComposer(dialog, mediaList, auth = null, mediaSource
     const isVideo =
       item.type === 'video' || /\.(mp4|mov|webm)(\?|$)/i.test(item.name || item.url || '');
     const label = item.name || i + 1;
-    const isLocalMode = mediaSource === 'local' || item.source === 'local';
+    const isExternalUrl =
+      item.source_type === 'url' ||
+      item.source === 'url' ||
+      (typeof item.url === 'string' && /^https?:\/\//i.test(item.url) && !item.url.includes('/functions/v1/mega-storage'));
+    const isLocalMode =
+      !isExternalUrl &&
+      (item.source_type === 'local' || item.source === 'local' || (typeof item.url === 'string' && item.url.startsWith('local://')));
 
     let blob = null;
     if (typeof item.url === 'string' && item.url.startsWith('data:')) {
@@ -857,8 +1148,23 @@ async function handleExecuteGroupPost(payload) {
         /\.(mp4|mov|webm|mkv|m4v|avi)(\?|#|$)/i.test(`${m?.name || ''} ${m?.url || ''}`)
     );
 
+  const preBlock = detectBlockSignal();
+  if (preBlock) {
+    showFacebookBlockBanner(preBlock, locale);
+    return { ok: false, spamDetected: true, blockEvidence: preBlock };
+  }
   if (detectSpamOrLogoutDialog()) {
-    return { ok: false, spamDetected: true };
+    return {
+      ok: false,
+      spamDetected: true,
+      blockEvidence: {
+        blocked: true,
+        reason: 'spam_block',
+        matched_text: 'Security or spam warning detected on page',
+        group_url: location.href,
+        timestamp: Date.now(),
+      },
+    };
   }
 
   // Activate beforeunload + guard overlay ONLY for video / mixed rows
@@ -970,8 +1276,23 @@ async function handleExecuteGroupPost(payload) {
     }
   }
 
+  const preBlock = detectBlockSignal();
+  if (preBlock) {
+    showFacebookBlockBanner(preBlock, locale);
+    return { ok: false, spamDetected: true, blockEvidence: preBlock };
+  }
   if (detectSpamOrLogoutDialog()) {
-    return { ok: false, spamDetected: true };
+    return {
+      ok: false,
+      spamDetected: true,
+      blockEvidence: {
+        blocked: true,
+        reason: 'spam_block',
+        matched_text: 'Security or spam warning detected on page',
+        group_url: location.href,
+        timestamp: Date.now(),
+      },
+    };
   }
 
   // 4. Submit post strictly inside the Composer Dialog (skipped when isDryRun is true)
@@ -996,20 +1317,20 @@ async function handleExecuteGroupPost(payload) {
     });
     submitBtn.click();
 
-    // Wait up to 20s for the posting dialog to close or confirm submission
-    let closed = false;
-    for (let w = 0; w < 40; w++) {
-      if (videoGuardForceStopped) {
-        return { ok: false, forceStopped: true, error: 'video_guard_force_stopped' };
-      }
-      await sleep(500);
-      if (!document.body.contains(dialog)) {
-        closed = true;
-        break;
-      }
+    // Watch DOM with MutationObserver + short polling for rate-limit / spam-block / dialog errors
+    const outcome = await watchPostResult(dialog, submitBtn, isVideoQueue, locale);
+    if (outcome.forceStopped) {
+      return { ok: false, forceStopped: true, error: 'video_guard_force_stopped' };
+    }
+    if (outcome.spamDetected) {
+      return {
+        ok: false,
+        spamDetected: true,
+        blockEvidence: outcome.blockEvidence,
+      };
     }
 
-    if (!closed && isVideoQueue) {
+    if (!outcome.closed && isVideoQueue) {
       return {
         ok: false,
         needsReview: true,

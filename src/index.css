@@ -143,6 +143,35 @@
   will-change: transform, opacity;
 }
 
+@keyframes ap-sheet-down {
+  from {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+  to {
+    transform: translate3d(0, 100%, 0);
+    opacity: 0.7;
+  }
+}
+
+.animate-sheet-down {
+  animation: ap-sheet-down 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes ap-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.animate-progress-indeterminate {
+  animation: ap-progress-indeterminate 1.15s ease-in-out infinite;
+}
+
 .animate-backdrop-fade {
   animation: ap-backdrop-fade 0.24s ease-out both;
 }

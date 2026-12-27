@@ -724,14 +724,37 @@ async function processQueue(job, dashboardTabId, preferredWindowId = null) {
       }
 
       if (result?.spamDetected) {
+        // Hard Pause immediately — NEVER auto-retry and NEVER continue to the next group item!
+        controlState.paused = true;
         controlState.stopped = true;
+        const ev = result.blockEvidence || {
+          blocked: true,
+          reason: 'spam_block',
+          matched_text: msg.spam,
+          group_url: item.group_url,
+          timestamp: Date.now(),
+        };
+        const reasonCode = ev.reason || 'spam_block';
+        const snippet = String(ev.matched_text || '').replace(/\|/g, ' ').slice(0, 180);
         await notifyDashboard(dashboardTabId, {
           runId,
-          runStatus: 'stopped',
+          runStatus: 'paused',
           itemId: item.id,
           requestId: item.requestId || job.requestId,
           itemStatus: 'failed',
-          errorNote: msg.spam,
+          blockedByFacebook: true,
+          tabId: groupTabId,
+          groupUrl: item.group_url,
+          groupLabel: item.group_label,
+          blockEvidence: {
+            ...ev,
+            group_url: ev.group_url || item.group_url,
+            group_label: item.group_label || item.group_url,
+            tabId: groupTabId,
+            runId,
+            itemId: item.id,
+          },
+          errorNote: `failed_blocked:${reasonCode}|${snippet}`,
         });
         break;
       }

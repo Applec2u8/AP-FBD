@@ -7,6 +7,7 @@ import PostPreviewModal from './components/PostPreviewModal';
 import ToastContainer from './components/ToastContainer';
 import UploadDrawer from './components/UploadDrawer';
 import FloatingQueueProgress from './components/FloatingQueueProgress';
+import PersistentBlockBanner from './components/PersistentBlockBanner';
 import AuthGate from './components/AuthGate';
 import { UploadManagerProvider } from './contexts/UploadManagerContext';
 import { useI18n } from './contexts/I18nContext';
@@ -24,6 +25,8 @@ import {
   getLocalMediaBlob,
   resolveLocalMediaItem,
   normalizeMediaSource,
+  inferMediaSourceType,
+  getMissingMediaPolicy,
 } from './utils/localMediaStore';
 import {
   getCategoryPref,
@@ -158,6 +161,27 @@ export default function App() {
   }, [testDbConnection, notify]);
 
   const [needsReviewTabMap, setNeedsReviewTabMap] = useState({}); // itemId -> { tabId, groupUrl, groupLabel, mediaKind, reason, runId, itemId }
+  const [blockAlert, setBlockAlert] = useState(() => {
+    try {
+      const saved = localStorage.getItem('ap_fbd_block_alert_v1');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const persistBlockAlert = useCallback((nextAlert) => {
+    setBlockAlert(nextAlert);
+    try {
+      if (nextAlert) {
+        localStorage.setItem('ap_fbd_block_alert_v1', JSON.stringify(nextAlert));
+      } else {
+        localStorage.removeItem('ap_fbd_block_alert_v1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const handleExtensionJobEvent = useCallback(
     async (payload) => {
@@ -173,13 +197,28 @@ export default function App() {
         itemStatus,
         errorNote,
         needsReview,
+        blockedByFacebook,
+        blockEvidence,
         tabId,
         groupUrl,
         groupLabel,
         mediaKind,
       } = payload;
-      if (runId && (runStatus === 'completed' || runStatus === 'stopped' || runStatus === 'failed')) {
+      if (runId && (runStatus === 'completed' || runStatus === 'stopped' || runStatus === 'failed' || blockedByFacebook)) {
         setCooldownState((prev) => (prev?.runId === runId ? null : prev));
+      }
+      if (blockedByFacebook) {
+        persistBlockAlert({
+          ...(blockEvidence || {}),
+          runId,
+          itemId,
+          tabId: tabId || blockEvidence?.tabId || null,
+          group_url: groupUrl || blockEvidence?.group_url || '',
+          group_label: groupLabel || blockEvidence?.group_label || '',
+          reason: blockEvidence?.reason || 'spam_block',
+          matched_text: blockEvidence?.matched_text || errorNote || '',
+          timestamp: blockEvidence?.timestamp || Date.now(),
+        });
       }
       if (runId && itemId && needsReview) {
         const cleanReason = String(errorNote || 'readiness_timeout').replace(/^needs_review:/, '');
@@ -231,7 +270,7 @@ export default function App() {
         });
       }
     },
-    [jobRuns, updateJobRunStatus, updateJobItemStatus, updateRetryAttempt, notify, t]
+    [jobRuns, persistBlockAlert, updateJobRunStatus, updateJobItemStatus, updateRetryAttempt, notify, t]
   );
 
   const [groupSyncState, setGroupSyncState] = useState({
@@ -460,25 +499,52 @@ export default function App() {
   }, [user?.id]);
 
   const resolveMediaForDispatch = useCallback(
-    async (rawMedia = [], mediaSource = 'local') => {
+    async (rawMedia = [], mediaSource = 'local', options = {}) => {
+      const { templateId = null } = options;
       const normalized = normalizeMediaSource(mediaSource);
-      if (normalized !== 'local' || !Array.isArray(rawMedia) || rawMedia.length === 0) {
-        return { ok: true, media: rawMedia || [], mediaSource: normalized };
+      if (!Array.isArray(rawMedia) || rawMedia.length === 0) {
+        return { ok: true, media: [], mediaSource: normalized, skippedCount: 0 };
       }
 
+      const policy = getMissingMediaPolicy(user?.id || null, templateId);
       const resolved = [];
+      let skippedCount = 0;
+
       for (const item of rawMedia) {
-        const url = String(item?.url || '');
-        const isLocalRef =
-          url.startsWith('local://') || url.startsWith('blob:') || item?.source === 'local';
-        if (!isLocalRef && /^https?:\/\//i.test(url)) {
-          resolved.push({ ...item, source: 'local' });
+        // Check each item's TRUE source_type (url vs mega vs local)
+        const srcType = inferMediaSourceType(item);
+
+        // External Web URL / Google Drive — pass straight through to Extension; NEVER look in IndexedDB!
+        if (srcType === 'url') {
+          resolved.push({
+            ...item,
+            source: 'url',
+            source_type: 'url',
+            storage_provider: 'url',
+          });
           continue;
         }
+
+        // Cloud (MEGA) — pass straight through to Extension with cloud auth
+        if (srcType === 'mega') {
+          resolved.push({
+            ...item,
+            source: 'cloud',
+            source_type: 'mega',
+            storage_provider: 'mega',
+          });
+          continue;
+        }
+
+        // Genuine Local file — resolve from IndexedDB / FileSystemHandle
         const res = await resolveLocalMediaItem(user?.id || null, item, {
-          templateId: item?.template_id || 'global',
+          templateId: templateId || item?.template_id || 'global',
         });
         if (res.status !== 'ok' || !res.blob) {
+          if (policy === 'skip') {
+            skippedCount += 1;
+            continue;
+          }
           return {
             ok: false,
             reason: res.status,
@@ -497,11 +563,26 @@ export default function App() {
           mimeType: blob.type || '',
           url: `local://${item.id}`,
           source: 'local',
+          source_type: 'local',
         });
       }
-      return { ok: true, media: resolved, mediaSource: 'local' };
+
+      if (skippedCount > 0) {
+        notify({
+          type: 'warning',
+          title: t('mediaSource.missingSkippedNotice', { count: skippedCount }),
+        });
+      }
+
+      const hasCloudItem = resolved.some((m) => m.source_type === 'mega');
+      return {
+        ok: true,
+        media: resolved,
+        mediaSource: hasCloudItem ? 'cloud' : normalized,
+        skippedCount,
+      };
     },
-    [user?.id]
+    [user?.id, notify, t]
   );
 
   const handleStartCampaign = useCallback(
@@ -523,7 +604,9 @@ export default function App() {
           const itemSrc = normalizeMediaSource(it.mediaSource || mediaSource);
           const cacheKey = `${it.templateId || templateId || 'default'}:${itemSrc}`;
           if (!resolvedCache.has(cacheKey)) {
-            const res = await resolveMediaForDispatch(it.media || [], itemSrc);
+            const res = await resolveMediaForDispatch(it.media || [], itemSrc, {
+              templateId: it.templateId || templateId,
+            });
             if (!res.ok) {
               notify({
                 type: 'error',
@@ -720,7 +803,8 @@ export default function App() {
         const tplMediaSource = normalizeMediaSource(linkedTemplate);
         const resolvedRetryMedia = await resolveMediaForDispatch(
           linkedTemplate?.media || item.media || [],
-          tplMediaSource
+          tplMediaSource,
+          { templateId: linkedTemplate?.id || null }
         );
         if (!resolvedRetryMedia.ok) {
           await updateJobItemStatus(run.id, item.id, 'failed', 'local_media_missing');
@@ -929,7 +1013,9 @@ export default function App() {
           (logMeta?.template_id && templates.find((t) => t.id === logMeta.template_id)) ||
           linkedTemplate;
         const itemSource = tpl ? normalizeMediaSource(tpl) : mediaSource;
-        const resolved = await resolveMediaForDispatch(tpl?.media || [], itemSource);
+        const resolved = await resolveMediaForDispatch(tpl?.media || [], itemSource, {
+          templateId: tpl?.id || null,
+        });
         if (!resolved.ok) {
           notify({
             type: 'error',
@@ -1006,7 +1092,9 @@ export default function App() {
           (logMeta?.template_id && templates.find((t) => t.id === logMeta.template_id)) ||
           linkedTemplate;
         const itemSource = tpl ? normalizeMediaSource(tpl) : mediaSource;
-        const resolved = await resolveMediaForDispatch(tpl?.media || [], itemSource);
+        const resolved = await resolveMediaForDispatch(tpl?.media || [], itemSource, {
+          templateId: tpl?.id || null,
+        });
         const kind = detectMediaKind(resolved.ok ? resolved.media : []);
         await updateJobItemStatus(run.id, it.id, 'pending', 'promoting_live');
         dispatchItems.push({
@@ -1566,6 +1654,25 @@ export default function App() {
         jobRuns={jobRuns}
         cooldownState={cooldownState}
         onJumpToQueue={() => setActiveTab('campaigns', true)}
+      />
+
+      <PersistentBlockBanner
+        alert={blockAlert}
+        onAcknowledge={() => persistBlockAlert(null)}
+        onFocusTab={handleFocusReviewTab}
+        onResume={async (ev) => {
+          persistBlockAlert(null);
+          const targetRun = jobRuns.find((r) => r.id === ev.runId);
+          if (!targetRun) return;
+          const unfinished = (targetRun.items || []).filter(
+            (it) => it.status !== 'success' && it.id !== ev.itemId
+          );
+          if (unfinished.length > 0) {
+            await handleScopedRerun(targetRun, unfinished, { scope: 'issues' });
+          } else {
+            await handleResumeRun(ev.runId);
+          }
+        }}
       />
 
       <footer className="mx-auto mt-6 flex max-w-[1320px] flex-wrap items-center justify-between gap-2 border-t border-[#dadde1] px-4 pt-4 pb-24 text-[11px] text-[#65676b] lg:pb-8">

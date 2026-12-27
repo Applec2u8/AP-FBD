@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import AntiSpamGuard from '../AntiSpamGuard';
 import ActionButton from '../ActionButton';
+import SaveStatusBanner from '../SaveStatusBanner';
 import MediaSourceBadge from '../MediaSourceBadge';
 import MediaKindBadge from '../MediaKindBadge';
 import { detectMediaKind } from '../../utils/mediaKind';
@@ -84,6 +85,9 @@ function RelayRuleCard({
 }) {
   const { t, locale } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [sheetClosing, setSheetClosing] = useState(false);
+  const [saveStatus, setSaveStatus] = useState('idle'); // 'idle' | 'saving' | 'success' | 'error'
+  const [saveMessage, setSaveMessage] = useState('');
   const [busyAction, setBusyAction] = useState(null);
   const [ruleConfig, setRuleConfig] = useState(() =>
     normalizeDelayConfig({
@@ -145,22 +149,39 @@ function RelayRuleCard({
     const normalizedConfig = normalizeDelayConfig(ruleConfig);
     setRuleConfig(normalizedConfig);
     setBusyAction('save-settings');
+    setSaveStatus('saving');
+    setSaveMessage(t('common.saving'));
     try {
       await onSaveRelayRule({ ...rule, anti_spam: normalizedConfig });
+      setSaveStatus('success');
+      setSaveMessage(t('common.savedSuccess'));
       onNotify?.({
         type: 'success',
-        title: 'บันทึกการตั้งค่า Rule สำเร็จ',
+        title: t('common.savedSuccess'),
         message: `${rule.name} — ${
           normalizedConfig.enabled !== false
-            ? `Anti-Spam: เปิด (${normalizedConfig.minDelaySec}–${normalizedConfig.maxDelaySec}วิ)`
-            : 'ปิดรอคิว (ต่อเนื่อง)'
+            ? `Anti-Spam: ON (${normalizedConfig.minDelaySec}–${normalizedConfig.maxDelaySec}s)`
+            : 'Anti-Spam: OFF'
         }`,
       });
+      // Smoothly auto-close after briefly showing green checkmark
+      setTimeout(() => {
+        setSheetClosing(true);
+        setTimeout(() => {
+          setExpanded(false);
+          setSheetClosing(false);
+          setSaveStatus('idle');
+          setSaveMessage('');
+        }, 260);
+      }, 420);
     } catch (err) {
+      const raw = err?.message || JSON.stringify(err);
+      setSaveStatus('error');
+      setSaveMessage(raw);
       onNotify?.({
         type: 'error',
-        title: 'บันทึกการตั้งค่า Rule ล้มเหลว',
-        rawError: err?.message || JSON.stringify(err),
+        title: t('common.saveFailed'),
+        rawError: raw,
       });
     } finally {
       setBusyAction(null);
@@ -389,7 +410,9 @@ function RelayRuleCard({
           />
           <form
             onSubmit={handleSaveRuleSettings}
-            className="fixed inset-x-0 bottom-0 z-[65] flex max-h-[88dvh] flex-col overflow-hidden rounded-t-[28px] border-t border-[#dadde1] bg-[#f0f2f5] shadow-[0_-12px_40px_rgba(0,0,0,0.25)] animate-sheet-up lg:static lg:z-auto lg:block lg:max-h-none lg:space-y-4 lg:overflow-visible lg:rounded-none lg:border-t lg:border-[#dadde1] lg:bg-[#f0f2f5]/70 lg:p-4 lg:shadow-none lg:animate-none"
+            className={`fixed inset-x-0 bottom-0 z-[65] flex max-h-[88dvh] flex-col overflow-hidden rounded-t-[28px] border-t border-[#dadde1] bg-[#f0f2f5] shadow-[0_-12px_40px_rgba(0,0,0,0.25)] ${
+              sheetClosing ? 'animate-sheet-down' : 'animate-sheet-up'
+            } lg:static lg:z-auto lg:block lg:max-h-none lg:space-y-4 lg:overflow-visible lg:rounded-none lg:border-t lg:border-[#dadde1] lg:bg-[#f0f2f5]/70 lg:p-4 lg:shadow-none lg:animate-none`}
           >
             <div className="shrink-0 border-b border-[#dadde1] bg-white px-4 pt-2.5 pb-2.5 lg:hidden">
               <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-[#dadde1]" />
@@ -577,6 +600,8 @@ function RelayRuleCard({
             </div>
           </div>
 
+          <SaveStatusBanner status={saveStatus} message={saveMessage} />
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-[#65676b]">
               {t('relay.accScopeNote', { name: rule.name })}
@@ -584,8 +609,9 @@ function RelayRuleCard({
             <ActionButton
               type="submit"
               loading={busyAction === 'save-settings'}
-              progressText={t('relay.accSavingBtn')}
-              className="rounded-full bg-[#1877f2] px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#166fe5]"
+              disabled={busyAction === 'save-settings'}
+              progressText={t('common.saving')}
+              className="rounded-full bg-[#1877f2] px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#166fe5] disabled:opacity-70"
             >
               <Save className="mr-1 inline h-3.5 w-3.5" />
               {t('relay.accSaveBtn')}
