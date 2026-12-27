@@ -1567,6 +1567,16 @@ export default function App() {
         cooldownState={cooldownState}
         onJumpToQueue={() => setActiveTab('campaigns', true)}
       />
+
+      <footer className="mx-auto mt-6 flex max-w-[1320px] flex-wrap items-center justify-between gap-2 border-t border-[#dadde1] px-4 pt-4 pb-24 text-[11px] text-[#65676b] lg:pb-8">
+        <span>© 2026 AP-FBD — Facebook Group Relay & Automation</span>
+        <a
+          href="/privacy"
+          className="font-medium text-[#1877f2] hover:underline"
+        >
+          Privacy Policy
+        </a>
+      </footer>
     </div>
     </UploadManagerProvider>
   );
