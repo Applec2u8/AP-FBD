@@ -266,6 +266,31 @@ async function runFallbackDbCascade({
     onProgress?.(i + 1, Math.max(total, 1));
   }
 
+  // Also cascade owner tag inside job_runs.campaign_title (`· [Browser • OldAlias]`)
+  let updatedJobRuns = 0;
+  const ownerMarkerRe = /\s*·\s*\[([^\]•|]+?)\s*•\s*([^\]]+?)\]\s*$/;
+  const { data: userRuns } = await supabase
+    .from('job_runs')
+    .select('id, campaign_title')
+    .eq('user_id', userId);
+  for (const runRow of userRuns || []) {
+    const title = String(runRow.campaign_title || '');
+    const m = title.match(ownerMarkerRe);
+    if (!m) continue;
+    const runBrowserKey = resolveBrowserBrandKey(m[1]);
+    const runAlias = String(m[2] || '').trim().toLowerCase();
+    if (runBrowserKey !== targetBrowserKey) continue;
+    if (runAlias === identity.device_alias.toLowerCase()) continue;
+    if (prevAliasLower && runAlias !== prevAliasLower && !knownAliases.has(runAlias)) continue;
+    const nextTitle = title.replace(ownerMarkerRe, ` · [${m[1].trim()} • ${identity.device_alias}]`);
+    const { error: runUpdErr } = await supabase
+      .from('job_runs')
+      .update({ campaign_title: nextTitle })
+      .eq('id', runRow.id)
+      .eq('user_id', userId);
+    if (!runUpdErr) updatedJobRuns += 1;
+  }
+
   return {
     ok: failedIds.length === 0,
     partial: affectedIds.length > 0 && failedIds.length > 0,
@@ -274,6 +299,7 @@ async function runFallbackDbCascade({
     previous_license: previousLicense,
     totalTemplates: total,
     updatedTemplates: affectedIds.length,
+    updatedJobRuns,
     updatedMediaItems,
     untaggedSkippedCount,
     affected_ids: affectedIds,

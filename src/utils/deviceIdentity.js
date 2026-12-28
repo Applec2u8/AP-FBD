@@ -28,9 +28,12 @@ export function getStoredDeviceId() {
 const BROWSER_META = {
   edge: { key: 'edge', displayName: 'Microsoft Edge', shortName: 'Edge' },
   chrome: { key: 'chrome', displayName: 'Google Chrome', shortName: 'Chrome' },
+  safari: { key: 'safari', displayName: 'Safari', shortName: 'Safari' },
+  samsung: { key: 'samsung', displayName: 'Samsung Internet', shortName: 'Samsung' },
   brave: { key: 'brave', displayName: 'Brave', shortName: 'Brave' },
   firefox: { key: 'firefox', displayName: 'Firefox', shortName: 'Firefox' },
   opera: { key: 'opera', displayName: 'Opera', shortName: 'Opera' },
+  other: { key: 'other', displayName: 'Browser', shortName: 'Browser' },
 };
 
 const BROWSER_BRAND_STYLES = {
@@ -47,6 +50,20 @@ const BROWSER_BRAND_STYLES = {
     dotClass: 'bg-gradient-to-tr from-[#34A853] via-[#FBBC05] to-[#EA4335]',
     badgeClass: 'bg-[#1a73e8]/10 text-[#1a73e8] border-[#34A853]/35',
     textClass: 'text-[#1a73e8]',
+  },
+  safari: {
+    key: 'safari',
+    label: 'Safari',
+    dotClass: 'bg-[#006CFF]',
+    badgeClass: 'bg-[#006CFF]/10 text-[#0051c3] border-[#006CFF]/30',
+    textClass: 'text-[#006CFF]',
+  },
+  samsung: {
+    key: 'samsung',
+    label: 'Samsung',
+    dotClass: 'bg-[#5E4AE3]',
+    badgeClass: 'bg-[#5E4AE3]/10 text-[#4534b8] border-[#5E4AE3]/30',
+    textClass: 'text-[#5E4AE3]',
   },
   brave: {
     key: 'brave',
@@ -71,14 +88,39 @@ const BROWSER_BRAND_STYLES = {
   },
 };
 
+export function detectDeviceType() {
+  if (typeof navigator === 'undefined') return 'Desktop';
+  const ua = String(navigator.userAgent || '');
+  const platform = String(navigator.platform || '');
+  const touchPoints = Number(navigator.maxTouchPoints || 0);
+
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua) || (platform === 'MacIntel' && touchPoints > 1)) return 'iPad';
+  if (/Android/i.test(ua)) {
+    return /Mobile/i.test(ua) ? 'Android' : 'Tablet';
+  }
+  if (/Tablet|Silk|PlayBook/i.test(ua)) return 'Tablet';
+  return 'Desktop';
+}
+
+export function isMobileOrTabletDevice() {
+  const dt = detectDeviceType();
+  return dt !== 'Desktop';
+}
+
 export function resolveBrowserBrandKey(browserKeyOrName = '') {
-  const s = String(browserKeyOrName || '').toLowerCase();
-  if (s.includes('edge') || s.includes('edg')) return 'edge';
+  const s = String(browserKeyOrName || '')
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  if (!s) return 'other';
+  if (s.includes('samsung') || s.includes('samsungbrowser')) return 'samsung';
+  if (s.includes('edge') || s.includes('msedge') || s.includes('edgios') || s.includes('edga') || s.includes('edg')) return 'edge';
   if (s.includes('brave')) return 'brave';
-  if (s.includes('firefox') || s.includes('fx')) return 'firefox';
-  if (s.includes('opera') || s.includes('opr')) return 'opera';
-  if (s.includes('chrome') || s.includes('chromium')) return 'chrome';
-  return 'edge';
+  if (s.includes('firefox') || s.includes('fxios')) return 'firefox';
+  if (s.includes('opera') || s.includes('opr') || s.includes('opt')) return 'opera';
+  if (s.includes('chrome') || s.includes('googlechrome') || s.includes('crios') || s.includes('chromium')) return 'chrome';
+  if (s.includes('safari')) return 'safari';
+  return 'other';
 }
 
 export function getBrowserBrandStyle(browserKeyOrName = '') {
@@ -155,8 +197,30 @@ export function summarizeLocalMediaOrigins(media = []) {
 }
 
 export function getLockedBrowserMeta() {
-  const key = detectCurrentBrowser();
-  return BROWSER_META[key] || { key: 'edge', displayName: 'Microsoft Edge', shortName: 'Edge' };
+  const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+  const deviceType = detectDeviceType();
+  let key = 'other';
+
+  if (/SamsungBrowser/i.test(ua)) key = 'samsung';
+  else if (/Edg\/|EdgiOS\/|EdgA\/|Edge\//i.test(ua)) key = 'edge';
+  else if (/OPR\/|Opera\/|OPT\//i.test(ua)) key = 'opera';
+  else if ((typeof navigator !== 'undefined' && navigator.brave && typeof navigator.brave.isBrave === 'function') || /Brave/i.test(ua)) key = 'brave';
+  else if (/Firefox\/|FxiOS\//i.test(ua)) key = 'firefox';
+  else if (/Chrome\/|CriOS\/|Chromium\//i.test(ua)) key = 'chrome';
+  else if (/Safari\//i.test(ua)) key = 'safari';
+  else {
+    const fallback = detectCurrentBrowser();
+    key = BROWSER_META[fallback] ? fallback : 'other';
+  }
+
+  const base = BROWSER_META[key] || BROWSER_META.other;
+  const isMobileOrTablet = deviceType !== 'Desktop';
+  return {
+    key: base.key,
+    deviceType,
+    displayName: isMobileOrTablet ? `${base.displayName} • ${deviceType}` : base.displayName,
+    shortName: isMobileOrTablet ? `${base.shortName} • ${deviceType}` : base.shortName,
+  };
 }
 
 export function buildSafeLicenseTag(userId) {

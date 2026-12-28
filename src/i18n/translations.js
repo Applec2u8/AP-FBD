@@ -24,8 +24,8 @@ export const translations = {
       nav: {
         templates: 'Templates',
         groups: 'Groups',
-        campaigns: 'Campaigns',
-        relay: 'Relay & Settings',
+        campaigns: 'Reports',
+        relay: 'Start & Settings',
         guide: 'Guide',
       },
       dbConnected: 'Supabase',
@@ -625,8 +625,8 @@ export const translations = {
       nav: {
         templates: 'คลังเทมเพลต',
         groups: 'จัดการกลุ่ม',
-        campaigns: 'เริ่มงาน',
-        relay: 'ตารางเวลา & ตั้งค่า',
+        campaigns: 'ตารางรายงาน',
+        relay: 'เริ่มดำเนินการ & ตั้งค่า',
         guide: 'คู่มือ',
       },
       dbConnected: 'Supabase',
@@ -1226,8 +1226,8 @@ export const translations = {
       nav: {
         templates: 'ຄັງເທມເພລດ',
         groups: 'ຈັດການກຸ່ມ',
-        campaigns: 'ເລີ່ມວຽກ',
-        relay: 'ຕາຕະລາງ & ຕັ້ງຄ່າ',
+        campaigns: 'ຕາຕະລາງລາຍງານ',
+        relay: 'ເລີ່ມດຳເນີນການ & ຕັ້ງຄ່າ',
         guide: 'ຄູ່ມື',
       },
       dbConnected: 'Supabase',

@@ -6,6 +6,7 @@ export function useExtensionBridge(onExtensionJobEvent, onGroupNameEvent) {
   const [connected, setConnected] = useState(false);
   const [extensionVersion, setExtensionVersion] = useState(null);
   const [detectedExtensionId, setDetectedExtensionId] = useState(null);
+  const [extensionQueueState, setExtensionQueueState] = useState(null);
   const [customExtensionId, setCustomExtensionIdState] = useState(() => {
     try {
       return localStorage.getItem(EXT_ID_STORAGE_KEY) || '';
@@ -61,6 +62,7 @@ export function useExtensionBridge(onExtensionJobEvent, onGroupNameEvent) {
         setConnected(true);
         setExtensionVersion(data.version || '1.0.1');
         if (data.extensionId) setDetectedExtensionId(data.extensionId);
+        if (data.queueState !== undefined) setExtensionQueueState(data.queueState);
       } else if (data.type === 'AP_FBO_JOB_UPDATE' && onExtensionJobEvent) {
         onExtensionJobEvent(data.payload);
       } else if (data.type === 'AP_FBO_GROUP_NAME_UPDATE' && onGroupNameEvent) {
@@ -72,6 +74,7 @@ export function useExtensionBridge(onExtensionJobEvent, onGroupNameEvent) {
       setConnected(true);
       setExtensionVersion(event.detail?.version || '1.0.1');
       if (event.detail?.extensionId) setDetectedExtensionId(event.detail.extensionId);
+      if (event.detail?.queueState !== undefined) setExtensionQueueState(event.detail.queueState);
     }
 
     window.addEventListener('message', handleMessage);
@@ -164,6 +167,7 @@ export function useExtensionBridge(onExtensionJobEvent, onGroupNameEvent) {
     connected,
     extensionVersion,
     detectedExtensionId,
+    extensionQueueState,
     customExtensionId,
     setCustomExtensionId,
     pingExtension,

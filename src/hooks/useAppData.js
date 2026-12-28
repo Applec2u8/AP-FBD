@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { formatTitleWithOwner, markRunOwnedByCurrentBrowser } from '../utils/runOwnership';
 import { useAuth } from '../contexts/AuthContext';
 
 function formatRawError(err) {
@@ -172,6 +173,20 @@ export function useAppData() {
             };
           });
           return changed ? { ...tpl, media: nextMedia } : tpl;
+        })
+      );
+      // Also live-update owner badges on jobRuns (`· [Browser • OldAlias]` -> `· [Browser • NewAlias]`)
+      // strictly for the same browser_key!
+      const ownerRe = /\s*·\s*\[([^\]•|]+?)\s*•\s*([^\]]+?)\]\s*$/;
+      setJobRuns((prev) =>
+        prev.map((r) => {
+          const title = String(r.campaign_title || '');
+          const m = title.match(ownerRe);
+          if (!m) return r;
+          const runBrowser = m[1].trim().toLowerCase();
+          if (!runBrowser.includes(id.browser_key)) return r;
+          const nextTitle = title.replace(ownerRe, ` · [${m[1].trim()} • ${id.device_alias}]`);
+          return nextTitle === title ? r : { ...r, campaign_title: nextTitle };
         })
       );
     };
@@ -577,6 +592,7 @@ export function useAppData() {
       assertSupabase();
       const runId = crypto.randomUUID();
       const now = new Date().toISOString();
+      const taggedTitle = formatTitleWithOwner(campaignTitle, userId);
 
       const { data: runData, error: runError } = await supabase
         .from('job_runs')
@@ -584,7 +600,7 @@ export function useAppData() {
           id: runId,
           user_id: userId,
           relay_rule_id: relayRuleId,
-          campaign_title: campaignTitle,
+          campaign_title: taggedTitle,
           status: initialStatus,
           created_at: now,
         })
@@ -595,6 +611,8 @@ export function useAppData() {
         setDbError(formatRawError(runError));
         throw runError;
       }
+
+      markRunOwnedByCurrentBrowser(runId);
 
       const jobItemsPayload = items.map((item) => ({
         id: crypto.randomUUID(),

@@ -33,6 +33,7 @@ import {
   getCategoryPref,
   selectGroupsByCategoryPref,
 } from './utils/categoryPrefs';
+import { isRunOwnedByCurrentBrowser } from './utils/runOwnership';
 import { saveCachedGroupName } from './utils/groupNameCache';
 import { detectMediaKind, isVideoKind } from './utils/mediaKind';
 
@@ -323,6 +324,7 @@ export default function App() {
     connected: extensionConnected,
     extensionVersion,
     detectedExtensionId,
+    extensionQueueState,
     customExtensionId,
     setCustomExtensionId,
     pingExtension,
@@ -901,8 +903,8 @@ export default function App() {
         }
       }
 
-      const hasPendingLeft = items.some((it) => it.status === 'pending');
-      if (items.length > 0 && !hasPendingLeft) {
+      const pendingItems = items.filter((it) => it.status === 'pending');
+      if (items.length > 0 && pendingItems.length === 0) {
         await updateJobRunStatus(runId, 'completed');
         notify({
           type: 'info',
@@ -911,10 +913,78 @@ export default function App() {
         return;
       }
 
+      if (!extensionConnected) {
+        notify({
+          type: 'warning',
+          title: 'Extension ยังไม่ได้เชื่อมต่อ — กรุณาเปิด/ตรวจสอบ Extension ก่อนกด Resume',
+        });
+        return;
+      }
+
       await updateJobRunStatus(runId, 'running');
-      if (extensionConnected) sendControlCommand('resume', runId);
+
+      // Re-dispatch remaining pending items into the Extension so Resume STILL WORKS
+      // even after Chrome was closed/reopened or the MV3 service worker restarted!
+      const linkedRule = relayRules.find((r) => r.id === targetRun?.relay_rule_id);
+      const linkedTemplate = linkedRule
+        ? templates.find((t) => t.id === linkedRule.template_id)
+        : null;
+      const tplMediaSource = normalizeMediaSource(linkedTemplate);
+      const resolvedMedia = await resolveMediaForDispatch(
+        linkedTemplate?.media || pendingItems[0]?.media || [],
+        tplMediaSource,
+        { templateId: linkedTemplate?.id || null }
+      );
+      const auth = tplMediaSource === 'cloud' ? await getFreshAuthPayload() : null;
+      const kindInfo = detectMediaKind(resolvedMedia.ok ? resolvedMedia.media : []);
+      const antiSpam = linkedRule?.anti_spam || {
+        enabled: true,
+        minDelaySec: 8,
+        maxDelaySec: 15,
+      };
+      const dryRun = targetRun?.dry_run ?? linkedRule?.dry_run ?? true;
+
+      // Clear any stale lock in background first, then enqueue remaining pending items
+      sendControlCommand('resume', runId);
+
+      dispatchQueueToExtension({
+        runId,
+        scopeKey: targetRun?.relay_rule_id ? `rule:${targetRun.relay_rule_id}` : `run:${runId}`,
+        isRetry: false,
+        isResume: true,
+        mediaSource: tplMediaSource,
+        locale,
+        auth,
+        items: pendingItems.map((it) => ({
+          ...it,
+          media: resolvedMedia.ok ? resolvedMedia.media : it.media || [],
+          mediaSource: tplMediaSource,
+          has_video: kindInfo.has_video,
+          media_kind: kindInfo.media_kind,
+        })),
+        antiSpam,
+        dryRun,
+      });
+
+      notify({
+        type: 'info',
+        title: `Resume: ส่งคิวที่เหลือ (${pendingItems.length} รายการ) เข้า Extension แล้ว`,
+      });
     },
-    [jobRuns, updateJobRunStatus, updateJobItemStatus, extensionConnected, sendControlCommand, notify]
+    [
+      jobRuns,
+      relayRules,
+      templates,
+      locale,
+      updateJobRunStatus,
+      updateJobItemStatus,
+      resolveMediaForDispatch,
+      getFreshAuthPayload,
+      extensionConnected,
+      sendControlCommand,
+      dispatchQueueToExtension,
+      notify,
+    ]
   );
 
   const handleStopRun = useCallback(
@@ -1311,7 +1381,7 @@ export default function App() {
           const linkedRule = relayRules.find((r) => r.id === run.relay_rule_id);
           const tplIds =
             Array.isArray(linkedRule?.anti_spam?.templateIds) &&
-            linkedRule.anti_spam.templateIds.length > 0
+              linkedRule.anti_spam.templateIds.length > 0
               ? linkedRule.anti_spam.templateIds
               : linkedRule?.template_id
                 ? [linkedRule.template_id]
@@ -1394,6 +1464,156 @@ export default function App() {
     return () => clearInterval(timer);
   }, [jobRuns, notify]);
 
+  // Orphaned / Interrupted Run Auto-Recovery (e.g. Chrome closed mid-post):
+  // Pass 1: Always clean up zombie `running` items on already-finished runs (completed/failed/stopped).
+  // Pass 2: STRICTLY only recover a `running` run when ALL are true:
+  //   - Extension is connected and reports `isQueueProcessing === false` AND `activeRunId === null`
+  //   - The run genuinely has at least one item stuck in `running` (browser died mid-post)
+  //   - Never triggered more than once per run.id (prevents any loop forever)
+  //   - Never calls `releaseAllActiveGuardsAndLocks` or interrupts an active/delaying run!
+  const autoRecoveredRunsRef = useRef(new Set());
+  const zombieCleanedItemsRef = useRef(new Set());
+  useEffect(() => {
+    // Only ever clean up / recover runs owned by THIS browser/device — NEVER touch another browser's run!
+    if (!extensionConnected || !extensionQueueState) return;
+    if (extensionQueueState.isQueueProcessing || extensionQueueState.activeRunId) return;
+    if (cooldownState) return;
+
+    const now = Date.now();
+
+    // Pass 1: Cleanup zombie `running` items on already-finished runs owned by THIS browser
+    const finishedWithZombie = jobRuns.filter((r) => {
+      if (!isRunOwnedByCurrentBrowser(r, user?.id)) return false;
+      if (r.status !== 'completed' && r.status !== 'failed' && r.status !== 'stopped') return false;
+      const ageMs = now - new Date(r.created_at).getTime();
+      if (ageMs < 15000) return false; // Wait for any in-flight `success` updates
+      return (
+        Array.isArray(r.items) &&
+        r.items.some((it) => it.status === 'running' && !zombieCleanedItemsRef.current.has(it.id))
+      );
+    });
+    if (finishedWithZombie.length > 0) {
+      (async () => {
+        for (const run of finishedWithZombie) {
+          for (const it of run.items) {
+            if (it.status === 'running' && !zombieCleanedItemsRef.current.has(it.id)) {
+              zombieCleanedItemsRef.current.add(it.id);
+              await updateJobItemStatus(
+                run.id,
+                it.id,
+                'failed',
+                run.status === 'stopped' ? 'stopped_by_user' : 'interrupted_browser_closed'
+              );
+            }
+          }
+        }
+      })();
+    }
+
+    // Pass 2: STRICT idle-only recovery for runs owned by THIS browser
+    const orphanedRuns = jobRuns.filter((r) => {
+      if (!isRunOwnedByCurrentBrowser(r, user?.id)) return false;
+      if (r.status !== 'running') return false;
+      if (autoRecoveredRunsRef.current.has(r.id)) return false;
+      const items = Array.isArray(r.items) ? r.items : [];
+      // Must have at least one item genuinely stuck mid-post in `running`
+      if (!items.some((it) => it.status === 'running')) return false;
+      const ageMs = now - new Date(r.created_at).getTime();
+      return ageMs > 15000;
+    });
+
+    if (orphanedRuns.length === 0) return;
+
+    (async () => {
+      for (const run of orphanedRuns) {
+        autoRecoveredRunsRef.current.add(run.id);
+        const items = Array.isArray(run.items) ? run.items : [];
+        let failedStuckCount = 0;
+
+        // Mark every interrupted `running` item as `failed` so user can Retry it later
+        for (const it of items) {
+          if (it.status === 'running') {
+            failedStuckCount += 1;
+            zombieCleanedItemsRef.current.add(it.id);
+            await updateJobItemStatus(
+              run.id,
+              it.id,
+              'failed',
+              'interrupted_browser_closed'
+            );
+          }
+        }
+
+        const pendingItems = items.filter((it) => it.status === 'pending');
+
+        if (pendingItems.length === 0) {
+          const allFailed =
+            items.length > 0 &&
+            items.every((it) => it.status === 'failed' || it.status === 'running');
+          await updateJobRunStatus(run.id, allFailed ? 'failed' : 'completed');
+          notify({
+            type: 'warning',
+            title: 'ตรวจพบคิวค้างจากการปิดเบราว์เซอร์',
+            message: `${run.campaign_title} — ทำเครื่องหมายรายการที่ค้าง (${failedStuckCount}) เป็นมีปัญหาแล้ว (กด Retry ย้อนหลังได้)`,
+          });
+          continue;
+        }
+
+        // Do NOT auto-continue after browser close! Pause the run and let the user click Resume manually.
+        await updateJobRunStatus(run.id, 'paused');
+
+        notify({
+          type: 'warning',
+          title: 'หยุดคิวชั่วคราว (Paused) — เบราว์เซอร์ถูกปิดระหว่างดำเนินการ',
+          message: `${run.campaign_title} — ทำเครื่องหมาย ${failedStuckCount} รายการที่ค้างเป็นผิดพลาดแล้ว และพักคิวที่เหลือ (${pendingItems.length}) ไว้ให้กด Resume เองเมื่อพร้อม`,
+        });
+      }
+    })();
+  }, [
+    extensionConnected,
+    extensionQueueState,
+    cooldownState,
+    jobRuns,
+    user?.id,
+    updateJobItemStatus,
+    updateJobRunStatus,
+    notify,
+  ]);
+
+  // When closing/leaving the browser/tab of the owning device, pause active owned runs immediately
+  // so reopening Chrome shows them cleanly as Paused instead of continuing or spinning forever.
+  useEffect(() => {
+    const ownedRunning = jobRuns.filter(
+      (r) => r.status === 'running' && isRunOwnedByCurrentBrowser(r, user?.id)
+    );
+    if (ownedRunning.length === 0) return;
+
+    const handlePageHide = () => {
+      for (const run of ownedRunning) {
+        if (extensionConnected) {
+          sendControlCommand('pause', run.id);
+        }
+        updateJobRunStatus(run.id, 'paused');
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, [jobRuns, user?.id, extensionConnected, sendControlCommand, updateJobRunStatus]);
+
+  // Remote Pause/Stop Sync: if another logged-in browser changes an owned run's DB status
+  // to `paused` or `stopped`, immediately forward the command to THIS browser's Extension.
+  useEffect(() => {
+    if (!extensionConnected || !extensionQueueState?.activeRunId) return;
+    const activeRun = jobRuns.find((r) => r.id === extensionQueueState.activeRunId);
+    if (!activeRun || !isRunOwnedByCurrentBrowser(activeRun, user?.id)) return;
+    if (activeRun.status === 'paused' && !extensionQueueState.paused) {
+      sendControlCommand('pause', activeRun.id);
+    } else if (activeRun.status === 'stopped' && !extensionQueueState.stopped) {
+      sendControlCommand('stop', activeRun.id);
+    }
+  }, [jobRuns, user?.id, extensionConnected, extensionQueueState, sendControlCommand]);
+
   // Warn before closing Dashboard tab ONLY while a video row is actively running
   useEffect(() => {
     if (!activeVideoGuard) return;
@@ -1417,298 +1637,297 @@ export default function App() {
   return (
     <UploadManagerProvider onSaveTemplateRecord={guardedSaveTemplate} onNotify={notify}>
       <div className="min-h-screen overflow-x-clip bg-[#f0f2f5] pt-[calc(var(--site-header-height,84px)+10px)] pb-24 lg:pb-12">
-      <HeaderBar
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
-        extensionConnected={extensionConnected}
-        extensionVersion={extensionVersion}
-        onOpenExtensionModal={() => setExtensionModalOpen(true)}
-        syncStatus={syncStatus}
-        onTestDbConnection={handleTestDb}
-        testingDb={testingDb}
-        userEmail={user?.email || ''}
-        onOpenAuthModal={() => setAuthModalOpen(true)}
-        onSignOut={user ? signOut : undefined}
-      />
+        <HeaderBar
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          extensionConnected={extensionConnected}
+          extensionVersion={extensionVersion}
+          onOpenExtensionModal={() => setExtensionModalOpen(true)}
+          syncStatus={syncStatus}
+          onTestDbConnection={handleTestDb}
+          testingDb={testingDb}
+          userEmail={user?.email || ''}
+          onOpenAuthModal={() => setAuthModalOpen(true)}
+          onSignOut={user ? signOut : undefined}
+        />
 
-      {/* Subtle Guest Preview Banner (Soft Auth Gate) */}
-      {!authLoading && isSupabaseConfigured && !user && (
-        <div className="mx-auto mt-3 max-w-[1320px] px-2.5 sm:px-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#1877f2]/25 bg-gradient-to-r from-[#e7f3ff] via-white to-[#e7f3ff] px-4 py-2.5 text-xs shadow-2xs">
-            <p className="font-medium text-[#0b1d3a]">{t('auth.guestBanner')}</p>
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="shrink-0 rounded-full bg-[#0b1d3a] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#13428c]"
-            >
-              {t('auth.signInNav')}
-            </button>
+        {/* Subtle Guest Preview Banner (Soft Auth Gate) */}
+        {!authLoading && isSupabaseConfigured && !user && (
+          <div className="mx-auto mt-3 max-w-[1320px] px-2.5 sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#1877f2]/25 bg-gradient-to-r from-[#e7f3ff] via-white to-[#e7f3ff] px-4 py-2.5 text-xs shadow-2xs">
+              <p className="font-medium text-[#0b1d3a]">{t('auth.guestBanner')}</p>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="shrink-0 rounded-full bg-[#0b1d3a] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#13428c]"
+              >
+                {t('auth.signInNav')}
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Raw DB Error / Test DB Connection Diagnostic Banner */}
-      {(dbError || dbTestResult) && (
-        <div className="mx-auto mt-3 max-w-[1320px] px-3 sm:px-5">
-          <div
-            className={`rounded-2xl border p-4 text-xs shadow-xs ${
-              dbError || dbTestResult?.ok === false
+        {/* Raw DB Error / Test DB Connection Diagnostic Banner */}
+        {(dbError || dbTestResult) && (
+          <div className="mx-auto mt-3 max-w-[1320px] px-3 sm:px-5">
+            <div
+              className={`rounded-2xl border p-4 text-xs shadow-xs ${dbError || dbTestResult?.ok === false
                 ? 'border-[#e41e3f]/40 bg-[#e41e3f]/5 text-[#e41e3f]'
                 : 'border-[#31a24c]/40 bg-[#31a24c]/10 text-[#1b6e2d]'
-            }`}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                {dbError || dbTestResult?.ok === false ? (
-                  <AlertOctagon className="mt-0.5 h-4 w-4 shrink-0" />
-                ) : (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  {dbError || dbTestResult?.ok === false ? (
+                    <AlertOctagon className="mt-0.5 h-4 w-4 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  )}
+                  <div className="space-y-1.5">
+                    <p className="font-bold">
+                      {dbError || dbTestResult?.ok === false
+                        ? 'Supabase Connection / Query Error (Raw Output)'
+                        : 'Supabase DB Connection OK — ตารางทั้งหมดพร้อมใช้งาน'}
+                    </p>
+                    {dbTestResult?.ok && dbTestResult.results && (
+                      <div className="flex flex-wrap gap-2">
+                        {dbTestResult.results.map((r) => (
+                          <span
+                            key={r.table}
+                            className="rounded-full bg-white px-2.5 py-0.5 font-mono text-[11px] text-[#050505] shadow-2xs"
+                          >
+                            {r.table}: {r.count} rows
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {(dbError || dbTestResult?.rawError) && (
+                      <pre className="max-h-48 overflow-auto rounded-xl bg-white p-3 font-mono text-[11px] text-[#e41e3f] border border-[#e41e3f]/20">
+                        {dbTestResult?.rawError || dbError}
+                      </pre>
+                    )}
+                  </div>
+                </div>
+                {dbTestResult && (
+                  <button
+                    type="button"
+                    onClick={() => setDbTestResult(null)}
+                    className="rounded-full p-1 hover:bg-black/5"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 )}
-                <div className="space-y-1.5">
+              </div>
+            </div>
+          </div>
+        )}
+
+        <HeroBanner
+          templatesCount={templates.length}
+          enabledGroupsCount={enabledGroupsCount}
+          totalGroupsCount={groups.length}
+          activeRunsCount={activeRunsCount}
+          todayPostedCount={todayPostedCount}
+          extensionConnected={extensionConnected}
+          onQuickLaunch={() => setActiveTab('campaigns', true)}
+        />
+
+        {/* Video Queue Guard Banner (Active ONLY while a video/mixed row is actively running) */}
+        {activeVideoGuard && (
+          <div className="mx-auto mt-3 max-w-[1320px] px-2.5 sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#7c3aed]/40 bg-[#7c3aed]/10 px-4 py-2.5 text-xs text-[#4c1d95] shadow-xs">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <div className="mt-0.5 flex h-7 w-7 shrink-0 animate-pulse items-center justify-center rounded-xl bg-[#7c3aed] text-white">
+                  <Film className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
                   <p className="font-bold">
-                    {dbError || dbTestResult?.ok === false
-                      ? 'Supabase Connection / Query Error (Raw Output)'
-                      : 'Supabase DB Connection OK — ตารางทั้งหมดพร้อมใช้งาน'}
+                    {t('campaigns.videoGuardTitle')} — {activeVideoGuard.groupLabel}
                   </p>
-                  {dbTestResult?.ok && dbTestResult.results && (
-                    <div className="flex flex-wrap gap-2">
-                      {dbTestResult.results.map((r) => (
-                        <span
-                          key={r.table}
-                          className="rounded-full bg-white px-2.5 py-0.5 font-mono text-[11px] text-[#050505] shadow-2xs"
-                        >
-                          {r.table}: {r.count} rows
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {(dbError || dbTestResult?.rawError) && (
-                    <pre className="max-h-48 overflow-auto rounded-xl bg-white p-3 font-mono text-[11px] text-[#e41e3f] border border-[#e41e3f]/20">
-                      {dbTestResult?.rawError || dbError}
-                    </pre>
-                  )}
+                  <p className="text-[11px] leading-relaxed text-[#5b21b6]">
+                    {t('campaigns.videoGuardDesc')}
+                  </p>
                 </div>
               </div>
-              {dbTestResult && (
-                <button
-                  type="button"
-                  onClick={() => setDbTestResult(null)}
-                  className="rounded-full p-1 hover:bg-black/5"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleEmergencyStopVideo}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#e41e3f] px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-xs transition hover:bg-[#c81835]"
+              >
+                <AlertOctagon className="h-3.5 w-3.5" />
+                {t('campaigns.videoGuardStopBtn')}
+              </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      <HeroBanner
-        templatesCount={templates.length}
-        enabledGroupsCount={enabledGroupsCount}
-        totalGroupsCount={groups.length}
-        activeRunsCount={activeRunsCount}
-        todayPostedCount={todayPostedCount}
-        extensionConnected={extensionConnected}
-        onQuickLaunch={() => setActiveTab('campaigns', true)}
-      />
+        {/* Main Workspace Panel */}
+        <IdentityCascadeBanner />
 
-      {/* Video Queue Guard Banner (Active ONLY while a video/mixed row is actively running) */}
-      {activeVideoGuard && (
-        <div className="mx-auto mt-3 max-w-[1320px] px-2.5 sm:px-5">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#7c3aed]/40 bg-[#7c3aed]/10 px-4 py-2.5 text-xs text-[#4c1d95] shadow-xs">
-            <div className="flex min-w-0 items-start gap-2.5">
-              <div className="mt-0.5 flex h-7 w-7 shrink-0 animate-pulse items-center justify-center rounded-xl bg-[#7c3aed] text-white">
-                <Film className="h-4 w-4" />
-              </div>
-              <div className="min-w-0">
-                <p className="font-bold">
-                  {t('campaigns.videoGuardTitle')} — {activeVideoGuard.groupLabel}
-                </p>
-                <p className="text-[11px] leading-relaxed text-[#5b21b6]">
-                  {t('campaigns.videoGuardDesc')}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleEmergencyStopVideo}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#e41e3f] px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-xs transition hover:bg-[#c81835]"
-            >
-              <AlertOctagon className="h-3.5 w-3.5" />
-              {t('campaigns.videoGuardStopBtn')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Workspace Panel */}
-      <IdentityCascadeBanner />
-
-      <main
-        ref={mainRef}
-        className="mx-auto mt-3 max-w-[1320px] scroll-mt-24 px-2.5 sm:mt-4 sm:px-5 lg:scroll-mt-24"
-      >
-        <div className="rounded-[22px] border border-[#dadde1] bg-white p-3.5 shadow-xs sm:rounded-[28px] sm:p-6">
-          {activeTab === 'templates' && (
-            <TemplatesTab
-              templates={templates}
-              onSaveTemplate={guardedSaveTemplate}
-              onDeleteTemplate={guardedDeleteTemplate}
-              onOpenPreview={openPreview}
-              onNotify={notify}
-            />
-          )}
-
-          {activeTab === 'groups' && (
-            <GroupsTab
-              categories={categories}
-              groups={groups}
-              extensionConnected={extensionConnected}
-              groupSyncState={groupSyncState}
-              onSyncGroupNames={(items) => {
-                if (!requireAuth()) return;
-                if (!extensionConnected) {
-                  notify({
-                    type: 'warning',
-                    title: t('groups.syncExtRequired'),
-                  });
-                  return;
-                }
-                if (!Array.isArray(items) || items.length === 0) return;
-                setGroupSyncState({ running: true, done: 0, total: items.length, syncedCount: 0 });
-                syncGroupNamesViaExtension(items.map((g) => ({ id: g.id, url: g.url })));
-              }}
-              onAddCategory={guardedAddCategory}
-              onDeleteCategory={guardedDeleteCategory}
-              onAddGroupsBulk={guardedAddGroupsBulk}
-              onUpdateGroup={guardedUpdateGroup}
-              onDeleteGroup={guardedDeleteGroup}
-              onNotify={notify}
-            />
-          )}
-
-          {activeTab === 'campaigns' && (
-            <CampaignsTab
-              templates={templates}
-              categories={categories}
-              groups={groups}
-              jobRuns={jobRuns}
-              retryLogs={retryLogs}
-              extensionConnected={extensionConnected}
-              onOpenPreview={openPreview}
-              onStartCampaign={handleStartCampaign}
-              onRetryItem={handleRetryItem}
-              onSkipItem={handleSkipItem}
-              onRunItemNow={handleRunItemNow}
-              onRestartRun={handleRestartRun}
-              onScopedRerun={handleScopedRerun}
-              onPromoteToLive={handlePromoteToLive}
-              onPauseRun={handlePauseRun}
-              onResumeRun={handleResumeRun}
-              onStopRun={handleStopRun}
-              onDeleteRuns={guardedDeleteJobRuns}
-              onClearAllRuns={guardedClearAllJobRuns}
-              onCloseRunTabs={handleCloseRunTabs}
-              onEmergencyStopVideo={handleEmergencyStopVideo}
-              needsReviewTabMap={needsReviewTabMap}
-              onFocusReviewTab={handleFocusReviewTab}
-              onMarkReadyToSubmit={handleMarkReadyToSubmit}
-              activeVideoGuard={activeVideoGuard}
-              cooldownState={cooldownState}
-              onNotify={notify}
-            />
-          )}
-
-          {activeTab === 'relay' && (
-            <RelayTab
-              templates={templates}
-              categories={categories}
-              groups={groups}
-              relayRules={relayRules}
-              jobRuns={jobRuns}
-              onOpenPreview={openPreview}
-              onSaveRelayRule={guardedSaveRelayRule}
-              onDeleteRelayRule={guardedDeleteRelayRule}
-              onRunRuleNow={handleRunRuleNow}
-              onNotify={notify}
-            />
-          )}
-
-          {activeTab === 'guide' && (
-            <GuideTab onNavigateTab={(tabId) => setActiveTab(tabId, true)} />
-          )}
-        </div>
-      </main>
-
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-
-      <AuthGate
-        isOpen={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-      />
-
-      <ExtensionModal
-        isOpen={extensionModalOpen}
-        onClose={() => {
-          if (!activeVideoGuard) setExtensionModalOpen(false);
-        }}
-        connected={extensionConnected}
-        extensionVersion={extensionVersion}
-        detectedExtensionId={detectedExtensionId}
-        customExtensionId={customExtensionId}
-        onChangeCustomExtensionId={setCustomExtensionId}
-        onPing={pingExtension}
-        locked={Boolean(activeVideoGuard)}
-      />
-
-      <PostPreviewModal
-        isOpen={previewState.isOpen}
-        onClose={() => {
-          if (!activeVideoGuard) setPreviewState((s) => ({ ...s, isOpen: false }));
-        }}
-        template={previewState.template}
-        sampleGroupName={previewState.groupName}
-        locked={Boolean(activeVideoGuard)}
-      />
-
-      <UploadDrawer />
-
-      <FloatingQueueProgress
-        jobRuns={jobRuns}
-        cooldownState={cooldownState}
-        onJumpToQueue={() => setActiveTab('campaigns', true)}
-      />
-
-      <PersistentBlockBanner
-        alert={blockAlert}
-        onAcknowledge={() => persistBlockAlert(null)}
-        onFocusTab={handleFocusReviewTab}
-        onResume={async (ev) => {
-          persistBlockAlert(null);
-          const targetRun = jobRuns.find((r) => r.id === ev.runId);
-          if (!targetRun) return;
-          const unfinished = (targetRun.items || []).filter(
-            (it) => it.status !== 'success' && it.id !== ev.itemId
-          );
-          if (unfinished.length > 0) {
-            await handleScopedRerun(targetRun, unfinished, { scope: 'issues' });
-          } else {
-            await handleResumeRun(ev.runId);
-          }
-        }}
-      />
-
-      <footer className="mx-auto mt-6 flex max-w-[1320px] flex-wrap items-center justify-between gap-2 border-t border-[#dadde1] px-4 pt-4 pb-24 text-[11px] text-[#65676b] lg:pb-8">
-        <span>© 2026 AP-FBD — Facebook Group Relay & Automation</span>
-        <a
-          href="/privacy"
-          className="font-medium text-[#1877f2] hover:underline"
+        <main
+          ref={mainRef}
+          className="mx-auto mt-3 max-w-[1320px] scroll-mt-24 px-2.5 sm:mt-4 sm:px-5 lg:scroll-mt-24"
         >
-          Privacy Policy
-        </a>
-      </footer>
-    </div>
+          <div className="rounded-[22px] border border-[#dadde1] bg-white p-3.5 shadow-xs sm:rounded-[28px] sm:p-6">
+            {activeTab === 'templates' && (
+              <TemplatesTab
+                templates={templates}
+                onSaveTemplate={guardedSaveTemplate}
+                onDeleteTemplate={guardedDeleteTemplate}
+                onOpenPreview={openPreview}
+                onNotify={notify}
+              />
+            )}
+
+            {activeTab === 'groups' && (
+              <GroupsTab
+                categories={categories}
+                groups={groups}
+                extensionConnected={extensionConnected}
+                groupSyncState={groupSyncState}
+                onSyncGroupNames={(items) => {
+                  if (!requireAuth()) return;
+                  if (!extensionConnected) {
+                    notify({
+                      type: 'warning',
+                      title: t('groups.syncExtRequired'),
+                    });
+                    return;
+                  }
+                  if (!Array.isArray(items) || items.length === 0) return;
+                  setGroupSyncState({ running: true, done: 0, total: items.length, syncedCount: 0 });
+                  syncGroupNamesViaExtension(items.map((g) => ({ id: g.id, url: g.url })));
+                }}
+                onAddCategory={guardedAddCategory}
+                onDeleteCategory={guardedDeleteCategory}
+                onAddGroupsBulk={guardedAddGroupsBulk}
+                onUpdateGroup={guardedUpdateGroup}
+                onDeleteGroup={guardedDeleteGroup}
+                onNotify={notify}
+              />
+            )}
+
+            {activeTab === 'campaigns' && (
+              <CampaignsTab
+                templates={templates}
+                categories={categories}
+                groups={groups}
+                jobRuns={jobRuns}
+                retryLogs={retryLogs}
+                extensionConnected={extensionConnected}
+                onOpenPreview={openPreview}
+                onStartCampaign={handleStartCampaign}
+                onRetryItem={handleRetryItem}
+                onSkipItem={handleSkipItem}
+                onRunItemNow={handleRunItemNow}
+                onRestartRun={handleRestartRun}
+                onScopedRerun={handleScopedRerun}
+                onPromoteToLive={handlePromoteToLive}
+                onPauseRun={handlePauseRun}
+                onResumeRun={handleResumeRun}
+                onStopRun={handleStopRun}
+                onDeleteRuns={guardedDeleteJobRuns}
+                onClearAllRuns={guardedClearAllJobRuns}
+                onCloseRunTabs={handleCloseRunTabs}
+                onEmergencyStopVideo={handleEmergencyStopVideo}
+                needsReviewTabMap={needsReviewTabMap}
+                onFocusReviewTab={handleFocusReviewTab}
+                onMarkReadyToSubmit={handleMarkReadyToSubmit}
+                activeVideoGuard={activeVideoGuard}
+                cooldownState={cooldownState}
+                onNotify={notify}
+              />
+            )}
+
+            {activeTab === 'relay' && (
+              <RelayTab
+                templates={templates}
+                categories={categories}
+                groups={groups}
+                relayRules={relayRules}
+                jobRuns={jobRuns}
+                onOpenPreview={openPreview}
+                onSaveRelayRule={guardedSaveRelayRule}
+                onDeleteRelayRule={guardedDeleteRelayRule}
+                onRunRuleNow={handleRunRuleNow}
+                onNotify={notify}
+              />
+            )}
+
+            {activeTab === 'guide' && (
+              <GuideTab onNavigateTab={(tabId) => setActiveTab(tabId, true)} />
+            )}
+          </div>
+        </main>
+
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+
+        <AuthGate
+          isOpen={authModalOpen}
+          onClose={() => setAuthModalOpen(false)}
+        />
+
+        <ExtensionModal
+          isOpen={extensionModalOpen}
+          onClose={() => {
+            if (!activeVideoGuard) setExtensionModalOpen(false);
+          }}
+          connected={extensionConnected}
+          extensionVersion={extensionVersion}
+          detectedExtensionId={detectedExtensionId}
+          customExtensionId={customExtensionId}
+          onChangeCustomExtensionId={setCustomExtensionId}
+          onPing={pingExtension}
+          locked={Boolean(activeVideoGuard)}
+        />
+
+        <PostPreviewModal
+          isOpen={previewState.isOpen}
+          onClose={() => {
+            if (!activeVideoGuard) setPreviewState((s) => ({ ...s, isOpen: false }));
+          }}
+          template={previewState.template}
+          sampleGroupName={previewState.groupName}
+          locked={Boolean(activeVideoGuard)}
+        />
+
+        <UploadDrawer />
+
+        <FloatingQueueProgress
+          jobRuns={jobRuns}
+          cooldownState={cooldownState}
+          onJumpToQueue={() => setActiveTab('campaigns', true)}
+        />
+
+        <PersistentBlockBanner
+          alert={blockAlert}
+          onAcknowledge={() => persistBlockAlert(null)}
+          onFocusTab={handleFocusReviewTab}
+          onResume={async (ev) => {
+            persistBlockAlert(null);
+            const targetRun = jobRuns.find((r) => r.id === ev.runId);
+            if (!targetRun) return;
+            const unfinished = (targetRun.items || []).filter(
+              (it) => it.status !== 'success' && it.id !== ev.itemId
+            );
+            if (unfinished.length > 0) {
+              await handleScopedRerun(targetRun, unfinished, { scope: 'issues' });
+            } else {
+              await handleResumeRun(ev.runId);
+            }
+          }}
+        />
+
+        <footer className="mx-auto mt-6 flex max-w-[1320px] flex-wrap items-center justify-between gap-2 border-t border-[#dadde1] px-4 pt-4 pb-24 text-[11px] text-[#65676b] lg:pb-8">
+          <span>© 2026 AP-FBD — Facebook Group Relay & Automation</span>
+          <a
+            href="/privacy"
+            className="font-medium text-[#1877f2] hover:underline"
+          >
+            Privacy Policy
+          </a>
+        </footer>
+      </div>
     </UploadManagerProvider>
   );
 }

@@ -38,13 +38,15 @@ function resolveBrowserKey(raw: unknown): string {
     .toLowerCase()
     .replace(/[\s_-]+/g, '');
   if (!s) return '';
-  if (s.includes('edge') || s.includes('msedge') || s.includes('edg')) return 'edge';
+  if (s.includes('samsung') || s.includes('samsungbrowser')) return 'samsung';
+  if (s.includes('edge') || s.includes('msedge') || s.includes('edgios') || s.includes('edga') || s.includes('edg')) return 'edge';
   if (s.includes('brave')) return 'brave';
-  if (s.includes('firefox') || s.includes('fx')) return 'firefox';
-  if (s.includes('opera') || s.includes('opr')) return 'opera';
+  if (s.includes('firefox') || s.includes('fxios') || s.includes('fx')) return 'firefox';
+  if (s.includes('opera') || s.includes('opr') || s.includes('opt')) return 'opera';
   if (s.includes('chrome') || s.includes('googlechrome') || s.includes('crios') || s.includes('chromium')) {
     return 'chrome';
   }
+  if (s.includes('safari')) return 'safari';
   return s;
 }
 
@@ -265,6 +267,33 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Also cascade owner tag inside job_runs.campaign_title (`· [Browser • OldAlias]`)
+    // strictly scoped to user_id + matching browser_key + known/previous alias!
+    let updatedJobRuns = 0;
+    const ownerMarkerRe = /\s*·\s*\[([^\]•|]+?)\s*•\s*([^\]]+?)\]\s*$/;
+    const { data: userRuns } = await supabaseAdmin
+      .from('job_runs')
+      .select('id, campaign_title')
+      .eq('user_id', user.id);
+
+    for (const runRow of userRuns || []) {
+      const title = String(runRow.campaign_title || '');
+      const m = title.match(ownerMarkerRe);
+      if (!m) continue;
+      const runBrowserKey = resolveBrowserKey(m[1]);
+      const runAlias = String(m[2] || '').trim().toLowerCase();
+      if (runBrowserKey !== targetBrowserKey) continue;
+      if (runAlias === deviceAlias.toLowerCase()) continue;
+      if (previousAlias && runAlias !== previousAlias && !knownAliases.has(runAlias)) continue;
+      const nextTitle = title.replace(ownerMarkerRe, ` · [${m[1].trim()} • ${deviceAlias}]`);
+      const { error: runUpdErr } = await supabaseAdmin
+        .from('job_runs')
+        .update({ campaign_title: nextTitle })
+        .eq('id', runRow.id)
+        .eq('user_id', user.id);
+      if (!runUpdErr) updatedJobRuns += 1;
+    }
+
     if (matchedMediaCount === 0) {
       console.log('[cascade-device-identity] 0 matches diagnostic', {
         user_id: user.id,
@@ -291,6 +320,7 @@ Deno.serve(async (req) => {
         updated_count: updatedMediaItems,
         totalTemplates: rows.length,
         updatedTemplates: affectedIds.length,
+        updatedJobRuns,
         updatedMediaItems,
         untaggedSkippedCount,
         skipped_reasons: skippedReasons,

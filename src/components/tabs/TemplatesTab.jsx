@@ -19,6 +19,7 @@ import { detectMediaKind } from '../../utils/mediaKind';
 import ActionButton from '../ActionButton';
 import SaveStatusBanner from '../SaveStatusBanner';
 import MobileBottomSheet from '../MobileBottomSheet';
+import TemplateMediaGuideModal from '../TemplateMediaGuideModal';
 import { useLocalDraft } from '../../hooks/useLocalDraft';
 import { useUploadManager } from '../../contexts/UploadManagerContext';
 import { useI18n } from '../../contexts/I18nContext';
@@ -27,7 +28,14 @@ import {
   buildLocalOriginStamp,
   getBrowserBrandStyle,
   summarizeLocalMediaOrigins,
+  isMobileOrTabletDevice,
+  detectDeviceType,
 } from '../../utils/deviceIdentity';
+import {
+  FALLBACK_BROWSER_EXTENSIONS,
+  fetchBrowserExtensions,
+  getVisibleStoreEntries,
+} from '../../services/browserExtensions';
 import {
   saveLocalMediaBlob,
   resolveLocalMediaItem,
@@ -48,7 +56,7 @@ import {
   verifyHandlePermission,
   matchFilesInDirectory,
 } from '../../utils/localMediaStore';
-import { HardDrive, Cloud, FolderOpen, FolderKey, ShieldCheck, Globe } from 'lucide-react';
+import { HardDrive, Cloud, FolderOpen, FolderKey, ShieldCheck, Globe, BookOpen, AlertTriangle, Lock } from 'lucide-react';
 
 const EMPTY_TEMPLATE = {
   id: null,
@@ -77,7 +85,7 @@ export default function TemplatesTab({
   onOpenPreview,
   onNotify,
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { user } = useAuth();
   const userId = user?.id || null;
   const [selectedId, setSelectedId] = useLocalDraft(
@@ -113,6 +121,46 @@ export default function TemplatesTab({
   const [failedMediaReport, setFailedMediaReport] = useState([]);
   const [mobileEditorOpen, setMobileEditorOpen] = useState(false);
   const [confirmDuplicateOpen, setConfirmDuplicateOpen] = useState(false);
+  const [mediaGuideOpen, setMediaGuideOpen] = useState(false);
+  const isMobileOrTablet = useMemo(() => isMobileOrTabletDevice(), []);
+  const currentDeviceType = useMemo(() => detectDeviceType(), []);
+  const [mainBrowserEntry, setMainBrowserEntry] = useState(
+    () => getVisibleStoreEntries(FALLBACK_BROWSER_EXTENSIONS).mainEntry
+  );
+
+  // Pull the live `is_main = true` recommended browser from Supabase (same source as ExtensionModal)
+  useEffect(() => {
+    if (!isMobileOrTablet) return;
+    let cancelled = false;
+    fetchBrowserExtensions().then((rows) => {
+      if (!cancelled && Array.isArray(rows) && rows.length > 0) {
+        const { mainEntry } = getVisibleStoreEntries(rows);
+        if (mainEntry) setMainBrowserEntry(mainEntry);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isMobileOrTablet]);
+
+  const notifyMobileLocalBlocked = useCallback(() => {
+    const mainName = mainBrowserEntry?.display_name || 'Microsoft Edge';
+    onNotify?.({
+      type: 'warning',
+      title:
+        language === 'th'
+          ? 'บนมือถือ/แท็บเล็ตไม่อนุญาตให้อัปโหลดไฟล์ Local'
+          : language === 'lo'
+            ? 'ເທິງມືຖື/ແທັບເລັດບໍ່ອະນຸຍາດໃຫ້ອັບໂຫຼດໄຟລ໌ Local'
+            : 'Local upload disabled on mobile/tablet',
+      message:
+        language === 'th'
+          ? `กรุณาใช้ลิงก์ URL (Image Address) หรือ Cloud (MEGA) แทน — หรือเปิดบนคอมพิวเตอร์ผ่าน ${mainName}`
+          : language === 'lo'
+            ? `ກະລຸນາໃຊ້ລິ້ງ URL (Image Address) ຫຼື Cloud (MEGA) ແທນ — ຫຼື ເປີດເທິງຄອມພິວເຕີຜ່ານ ${mainName}`
+            : `Use URL (Image Address) or Cloud (MEGA) instead — or open on desktop with ${mainName}.`,
+    });
+  }, [language, mainBrowserEntry, onNotify]);
   const { registerFile, enqueueTemplateSaveWithUploads } = useUploadManager();
 
   const categories = useMemo(() => {
@@ -772,12 +820,22 @@ export default function TemplatesTab({
   const handleFileUpload = (e) => {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
+    const currentSource = normalizeMediaSource(draft.media_source);
+    if (isMobileOrTablet && currentSource === 'local') {
+      notifyMobileLocalBlocked();
+      e.target.value = '';
+      return;
+    }
     addPickedFiles(files.map((file) => ({ file, handle: null })));
     e.target.value = '';
   };
 
   const handleSmartUploadClick = async () => {
     const currentSource = normalizeMediaSource(draft.media_source);
+    if (isMobileOrTablet && currentSource === 'local') {
+      notifyMobileLocalBlocked();
+      return;
+    }
     if (currentSource === 'local' && typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function') {
       try {
         const picked = await pickLocalMediaWithFileSystem();
@@ -968,6 +1026,11 @@ export default function TemplatesTab({
       }
       if (files.length > 0) {
         e.preventDefault();
+        const currentSource = normalizeMediaSource(draft.media_source);
+        if (isMobileOrTablet && currentSource === 'local') {
+          notifyMobileLocalBlocked();
+          return;
+        }
         addPickedFiles(files.map((file) => ({ file, handle: null })));
         onNotify?.({
           type: 'success',
@@ -977,7 +1040,7 @@ export default function TemplatesTab({
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [addPickedFiles, draft.media, onNotify, setDraft, t]);
+  }, [addPickedFiles, draft.media, draft.media_source, isMobileOrTablet, notifyMobileLocalBlocked, onNotify, setDraft, t]);
 
   const handleMediaDragEnter = (e) => {
     if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
@@ -1014,6 +1077,11 @@ export default function TemplatesTab({
       (f) => f.type.startsWith('image/') || f.type.startsWith('video/')
     );
     if (files.length > 0) {
+      const currentSource = normalizeMediaSource(draft.media_source);
+      if (isMobileOrTablet && currentSource === 'local') {
+        notifyMobileLocalBlocked();
+        return;
+      }
       addPickedFiles(files.map((file) => ({ file, handle: null })));
       onNotify?.({
         type: 'success',
@@ -1401,6 +1469,20 @@ export default function TemplatesTab({
                 {t('templates.mediaSub')} · {t('templates.pasteHint')}
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setMediaGuideOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#f59e0b]/60 bg-[#fffbeb] px-3 py-1.5 text-[11px] font-bold text-[#92400e] shadow-xs transition hover:bg-[#fef3c7]"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-[#d97706]" />
+              <span>
+                {language === 'th'
+                  ? 'คู่มือแนะนำสื่อ & ไฟล์หาย'
+                  : language === 'lo'
+                    ? 'ຄູ່ມືແນະນຳສື່ & ໄຟລ໌ຫາຍ'
+                    : 'Media & Policy Guide'}
+              </span>
+            </button>
             <input
               id="ap-fbd-media-file-input"
               type="file"
@@ -1427,6 +1509,80 @@ export default function TemplatesTab({
             </div>
           </div>
 
+          {/* Mobile / Tablet Local Upload Restriction Banner + Dynamic Main Browser Recommendation */}
+          {isMobileOrTablet && (
+            <div className="space-y-2.5 rounded-2xl border-2 border-[#f59e0b]/50 bg-[#fffbeb] p-3.5 text-[11.5px] shadow-xs">
+              <div className="flex items-start gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#f59e0b]/20 text-[#b45309]">
+                  <Lock className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-xs font-bold text-[#92400e]">
+                    {language === 'th'
+                      ? `ตรวจพบอุปกรณ์มือถือ/แท็บเล็ต (${currentDeviceType}) — ปิดการอัปโหลดไฟล์ Local`
+                      : language === 'lo'
+                        ? `ກວດພົບອຸປະກອນມືຖື/ແທັບເລັດ (${currentDeviceType}) — ປິດການອັບໂຫຼດໄຟລ໌ Local`
+                        : `Mobile/Tablet detected (${currentDeviceType}) — Local upload is disabled`}
+                  </p>
+                  <p className="leading-relaxed text-[#78350f]">
+                    {language === 'th'
+                      ? 'บนมือถือไม่สามารถอัปโหลดไฟล์ Local ได้ เนื่องจากเบราว์เซอร์มือถือไม่รองรับ Extension และไฟล์ Local เปิดข้ามเครื่องไม่ได้ กรุณาใช้ลิงก์ URL (Image Address) หรือ Cloud (MEGA) แทน เพื่อให้ซิงก์ไปโพสต์บนคอมพิวเตอร์ได้ทันที'
+                      : language === 'lo'
+                        ? 'ເທິງມືຖືບໍ່ສາມາດອັບໂຫຼດໄຟລ໌ Local ໄດ້ ເນື່ອງຈາກບຣາວເຊີມືຖືບໍ່ຮອງຮັບ Extension ແລະ ໄຟລ໌ Local ເປີດຂ້າມເຄື່ອງບໍ່ໄດ້ ກະລຸນາໃຊ້ລິ້ງ URL (Image Address) ຫຼື Cloud (MEGA) ແທນ ເພື່ອໃຫ້ຊິງຄ໌ໄປໂພສເທິງຄອມພິວເຕີໄດ້'
+                        : 'Local uploads are disabled on mobile/tablet because mobile browsers do not support extensions and Local files cannot sync across devices. Please use URL (Image Address) or Cloud (MEGA) instead.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#dadde1] bg-white/90 px-3 py-2 text-[11px] leading-snug text-[#374151]">
+                <span className="font-bold text-[#050505]">
+                  {language === 'th'
+                    ? 'ข้อจำกัด & สิ่งที่ยังทำได้บนมือถือ: '
+                    : language === 'lo'
+                      ? 'ຂໍ້ຈຳກັດ & ສິ່ງທີ່ຍັງເຮັດໄດ້ເທິງມືຖື: '
+                      : 'What is limited vs available here: '}
+                </span>
+                {language === 'th'
+                  ? 'แก้ไขข้อความ, หมวดหมู่, กลุ่ม, ตั้งเวลา, จัดการคิว, สั่ง Pause/Stop/ข้าม, ดูการ์ด Local เดิม (ไม่ถูกลบ), และเพิ่มสื่อผ่าน URL / MEGA ได้ครบตามปกติ (จำกัดเฉพาะการอัปโหลด/วางไฟล์ Local ใหม่ และการยิงโพสต์อัตโนมัติผ่าน Extension)'
+                  : language === 'lo'
+                    ? 'ແກ້ໄຂຂໍ້ຄວາມ, ໝວດໝູ່, ກຸ່ມ, ຕັ້ງເວລາ, ຈັດການຄິວ, ສັ່ງ Pause/Stop/ຂ້າມ, ເບິ່ງກາດ Local ເດີມ (ບໍ່ຖືກລຶບ), ແລະ ເພີ່ມສື່ຜ່ານ URL / MEGA ໄດ້ຄົບຕາມປົກກະຕິ (ຈຳກັດສະເພາະການອັບໂຫຼດໄຟລ໌ Local ໃໝ່ ແລະ ການຍິງໂພສອັດຕະໂນມັດຜ່ານ Extension)'
+                    : 'You can still edit text, categories, groups, schedules, queues, pause/stop/skip, view existing Local cards (never auto-deleted), and add URL / MEGA media. Only new Local file uploads and Extension auto-posting require desktop.'}
+              </div>
+
+              {/* Dynamic Main Recommended Browser Card (from public.browser_extensions is_main = true) */}
+              {mainBrowserEntry && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0078d4]/35 bg-gradient-to-r from-[#f0f7ff] via-white to-[#ecfeff] px-3 py-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[#0078d4] to-[#00b4d8] text-white">
+                      <Sparkles className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-bold text-[#050505]">
+                          {language === 'th'
+                            ? `แนะนำเปิดบนคอมพิวเตอร์ด้วย ${mainBrowserEntry.display_name}`
+                            : language === 'lo'
+                              ? `ແນະນຳເປີດເທິງຄອມພິວເຕີດ້ວຍ ${mainBrowserEntry.display_name}`
+                              : `Recommended on desktop: ${mainBrowserEntry.display_name}`}
+                        </span>
+                        <span className="rounded-full bg-[#0078d4] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                          {t('extensionModal.edgeBadgeRecommended')}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-[#4b5563]">
+                        {language === 'th'
+                          ? 'เบราว์เซอร์หลักที่ตั้งค่าไว้ในระบบ รองรับไฟล์ Local + Auto-Post เต็มรูปแบบ'
+                          : language === 'lo'
+                            ? 'ບຣາວເຊີຫຼັກທີ່ຕັ້ງຄ່າໄວ້ໃນລະບົບ ຮອງຮັບໄຟລ໌ Local + Auto-Post ເຕັມຮູບແບບ'
+                            : 'Primary browser configured in the system with full Local media & Auto-Post support.'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Media Source Switcher: Local (Recommended Default) vs Cloud (MEGA) */}
           <div className="space-y-2 rounded-2xl border border-[#dadde1] bg-[#f0f2f5]/60 p-3">
             <div className="flex items-center justify-between gap-2">
@@ -1439,21 +1595,32 @@ export default function TemplatesTab({
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 type="button"
-                onClick={() => setDraft((prev) => ({ ...prev, media_source: 'local' }))}
+                disabled={isMobileOrTablet}
+                onClick={() => {
+                  if (isMobileOrTablet) {
+                    notifyMobileLocalBlocked();
+                    return;
+                  }
+                  setDraft((prev) => ({ ...prev, media_source: 'local' }));
+                }}
                 className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition ${
-                  mediaSource === 'local'
-                    ? 'border-[#31a24c] bg-[#31a24c]/10 ring-1 ring-[#31a24c]/30'
-                    : 'border-[#dadde1] bg-white hover:border-[#31a24c]/50'
+                  isMobileOrTablet
+                    ? 'cursor-not-allowed border-[#dadde1] bg-[#f0f2f5]/80 opacity-65'
+                    : mediaSource === 'local'
+                      ? 'border-[#31a24c] bg-[#31a24c]/10 ring-1 ring-[#31a24c]/30'
+                      : 'border-[#dadde1] bg-white hover:border-[#31a24c]/50'
                 }`}
               >
                 <div
                   className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                    mediaSource === 'local'
-                      ? 'bg-[#31a24c] text-white'
-                      : 'bg-[#f0f2f5] text-[#65676b]'
+                    isMobileOrTablet
+                      ? 'bg-[#e4e6eb] text-[#65676b]'
+                      : mediaSource === 'local'
+                        ? 'bg-[#31a24c] text-white'
+                        : 'bg-[#f0f2f5] text-[#65676b]'
                   }`}
                 >
-                  <HardDrive className="h-4 w-4" />
+                  {isMobileOrTablet ? <Lock className="h-4 w-4" /> : <HardDrive className="h-4 w-4" />}
                 </div>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1712,6 +1879,38 @@ export default function TemplatesTab({
             </div>
           )}
 
+          {/* Highlighted inline tip for Local browser/device binding & Missing-File Policy */}
+          <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-[#f59e0b]/45 bg-[#fffbeb] px-3 py-2 text-[11px] text-[#78350f]">
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#d97706]" />
+              <div className="leading-snug">
+                <span className="font-bold text-[#92400e]">
+                  {language === 'th'
+                    ? 'สำคัญสำหรับ Local: '
+                    : language === 'lo'
+                      ? 'ສຳຄັນສຳລັບ Local: '
+                      : 'Local File Reminder: '}
+                </span>
+                {language === 'th'
+                  ? 'อัปโหลดบนเบราว์เซอร์/เครื่องไหน ต้องจดจำป้ายด้านบนและยิงโพสต์จากเบราว์เซอร์/เครื่องนั้นเท่านั้น (ใช้ URL หากต้องการเปิดข้ามเครื่อง) — และเลือกปุ่ม "หยุดและแจ้งเตือน" หากไม่อยากให้โพสต์ออกไม่ครบ'
+                  : language === 'lo'
+                    ? 'ອັບໂຫຼດເທິງບຣາວເຊີ/ເຄື່ອງໃດ ຕ້ອງຈື່ປ້າຍດ້ານເທິງ ແລະ ຍິງໂພສຈາກບຣາວເຊີ/ເຄື່ອງນັ້ນເທົ່ານັ້ນ (ໃຊ້ URL ຖ້າຕ້ອງການເປີດຂ້າມເຄື່ອງ) — ແລະ ເລືອກປຸ່ມ "ຢຸດ ແລະ ແຈ້ງເຕືອນ" ຫາກບໍ່ຢາກໃຫ້ໂພສອອກບໍ່ຄົບ'
+                    : 'Files uploaded as Local stay tied to this exact browser/device badge — post from the same browser/device (or use URL for cross-device). Pick "Pause & Notify" to avoid incomplete posts.'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMediaGuideOpen(true)}
+              className="shrink-0 whitespace-nowrap rounded-full bg-white px-2.5 py-1 text-[10px] font-bold text-[#b45309] ring-1 ring-[#f59e0b]/45 hover:bg-[#fef3c7]"
+            >
+              {language === 'th'
+                ? 'ดูรายละเอียด'
+                : language === 'lo'
+                  ? 'ເບິ່ງລາຍລະອຽດ'
+                  : 'View Guide'}
+            </button>
+          </div>
+
           {/* Scoped Drag-and-Drop Media Grid Area */}
           <div
             onDragEnter={handleMediaDragEnter}
@@ -1740,18 +1939,47 @@ export default function TemplatesTab({
 
             <MediaSortableGrid
               leadingSlot={
-                <button
-                  type="button"
-                  onClick={handleSmartUploadClick}
-                  className="group flex aspect-square cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#1877f2]/50 bg-[#e7f3ff]/45 p-3 text-center transition hover:border-[#1877f2] hover:bg-[#e7f3ff] active:scale-[0.98]"
-                >
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1877f2] text-white shadow-xs transition group-hover:scale-105">
-                    <Upload className="h-5 w-5" />
-                  </span>
-                  <span className="text-[11px] font-bold leading-snug text-[#0b4ea2]">
-                    {t('templates.uploadBtn')}
-                  </span>
-                </button>
+                isMobileOrTablet && mediaSource === 'local' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft((prev) => ({ ...prev, media_source: 'cloud' }));
+                      notifyMobileLocalBlocked();
+                    }}
+                    className="flex aspect-square flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-[#dadde1] bg-[#f8fafc] p-2.5 text-center transition hover:border-[#f5b914] hover:bg-[#fffbeb]"
+                  >
+                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#e4e6eb] text-[#65676b]">
+                      <Lock className="h-4 w-4" />
+                    </span>
+                    <span className="text-[10.5px] font-bold leading-snug text-[#4b5563]">
+                      {language === 'th'
+                        ? 'ปิด Local บนมือถือ'
+                        : language === 'lo'
+                          ? 'ປິດ Local ເທິງມືຖື'
+                          : 'Local disabled'}
+                    </span>
+                    <span className="text-[9.5px] font-medium leading-tight text-[#1877f2]">
+                      {language === 'th'
+                        ? 'แตะเพื่อสลับใช้ MEGA / URL'
+                        : language === 'lo'
+                          ? 'ກົດເພື່ອໃຊ້ MEGA / URL'
+                          : 'Tap to switch to MEGA / URL'}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSmartUploadClick}
+                    className="group flex aspect-square cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#1877f2]/50 bg-[#e7f3ff]/45 p-3 text-center transition hover:border-[#1877f2] hover:bg-[#e7f3ff] active:scale-[0.98]"
+                  >
+                    <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1877f2] text-white shadow-xs transition group-hover:scale-105">
+                      <Upload className="h-5 w-5" />
+                    </span>
+                    <span className="text-[11px] font-bold leading-snug text-[#0b4ea2]">
+                      {t('templates.uploadBtn')}
+                    </span>
+                  </button>
+                )
               }
               media={(draft.media || []).map((m) => {
                 const srcType = inferMediaSourceType(m);
@@ -1779,6 +2007,11 @@ export default function TemplatesTab({
           className="animate-backdrop-fade fixed inset-0 z-[60] bg-black/45 backdrop-blur-[2px] lg:hidden"
         />
       )}
+
+      <TemplateMediaGuideModal
+        isOpen={mediaGuideOpen}
+        onClose={() => setMediaGuideOpen(false)}
+      />
 
       {/* Duplicate Confirmation Modal (Desktop & Mobile) */}
       {confirmDuplicateOpen && (

@@ -103,6 +103,16 @@ async function enqueueJob(job, dashboardTabId, preferredWindowId = null) {
     isQueueProcessing = false;
   }
 
+  // If resuming the SAME active run that is already in memory, wake it directly instead of duplicating it
+  if (job.isResume && isQueueProcessing && controlState.activeRunId === job.runId) {
+    controlState.paused = false;
+    controlState.stopped = false;
+    controlState.wakeNow = true;
+    activeVideoGuardState.active = false;
+    activeVideoGuardState.forceStopped = false;
+    return;
+  }
+
   pendingJobsQueue.push({ job, dashboardTabId, windowId: preferredWindowId });
 
   if (isQueueProcessing) {
@@ -114,6 +124,8 @@ async function enqueueJob(job, dashboardTabId, preferredWindowId = null) {
     return;
   }
 
+  // Set activeRunId synchronously BEFORE drainQueue yields so GET_QUEUE_STATE is never stale
+  controlState.activeRunId = job.runId;
   drainQueue();
 }
 
@@ -822,7 +834,15 @@ async function processQueue(job, dashboardTabId, preferredWindowId = null) {
     }
 
     // Randomized Delay + Batch Cooldown before next group (interruptible by Now / Skip / Stop)
+    // Skip delay immediately when resuming/recovering from an interrupted queue so it advances right away
     if (i < items.length - 1 && !controlState.stopped) {
+      if (job.skipInitialDelay && i === 0) {
+        continue;
+      }
+      if (antiSpam.skipCooldownOnResume && job.isResume) {
+        await interruptibleSleep(300, dashboardTabId, runId, null);
+        continue;
+      }
       const nextItemId = items[i + 1]?.id || null;
       const minD = Math.max(5, Number(antiSpam.minDelaySec || 5));
       const maxD = Math.max(minD * 2, Number(antiSpam.maxDelaySec || minD * 2));
@@ -1118,9 +1138,11 @@ async function handleControlCommand(payload) {
   if (command === 'pause') controlState.paused = true;
   if (command === 'resume') {
     controlState.paused = false;
+    controlState.stopped = false;
     controlState.wakeNow = true;
     activeVideoGuardState.active = false;
     activeVideoGuardState.forceStopped = false;
+    // Never wipe/close active tabs or pending queues on resume!
   }
   if (command === 'stop') {
     await releaseAllActiveGuardsAndLocks(runId);
@@ -1142,6 +1164,23 @@ function enableSidePanelOnClick() {
 }
 
 enableSidePanelOnClick();
+
+// On every browser startup, clear any leftover in-memory/storage queue state so
+// reopening Chrome never falsely appears "still running" or auto-continues old jobs.
+chrome.runtime.onStartup.addListener(async () => {
+  enableSidePanelOnClick();
+  try {
+    pendingJobsQueue.length = 0;
+    isQueueProcessing = false;
+    controlState.activeRunId = null;
+    controlState.paused = true;
+    controlState.stopped = false;
+    clearVideoGuardState();
+    await chrome.storage.local.remove(QUEUE_KEY);
+  } catch {
+    // ignore
+  }
+});
 
 chrome.runtime.onInstalled.addListener(async () => {
   enableSidePanelOnClick();
@@ -1260,6 +1299,17 @@ let activeDashboardTabId = null;
 const localMediaRequesterTabs = new Map(); // requestId -> groupTabId
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'GET_QUEUE_STATE') {
+    sendResponse?.({
+      ok: true,
+      isQueueProcessing,
+      activeRunId: controlState.activeRunId || null,
+      paused: Boolean(controlState.paused),
+      stopped: Boolean(controlState.stopped),
+      pendingCount: pendingJobsQueue.length,
+    });
+    return true;
+  }
   if (message?.type === 'FETCH_REMOTE_MEDIA') {
     const { url, isVideo, label } = message.payload || {};
     const timeoutMs = isVideo ? 60000 : 20000;

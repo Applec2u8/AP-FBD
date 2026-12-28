@@ -30,6 +30,12 @@ import { evaluateAntiSpamRisk, resolveTemplateText } from '../../utils/templateE
 import { normalizeMediaSource } from '../../utils/localMediaStore';
 import { getSavedAntiSpamDefaults } from '../../utils/antiSpamPrefs';
 import { getCategoryPref, selectGroupsByCategoryPref } from '../../utils/categoryPrefs';
+import {
+  isRunOwnedByCurrentBrowser,
+  parseRunOwner,
+  stripOwnerMarker,
+} from '../../utils/runOwnership';
+import { getBrowserBrandStyle } from '../../utils/deviceIdentity';
 import { useLocalDraft } from '../../hooks/useLocalDraft';
 import { useI18n } from '../../contexts/I18nContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -74,7 +80,7 @@ export default function CampaignsTab({
   cooldownState = null,
   onNotify,
 }) {
-  const { t, translateSystemNote } = useI18n();
+  const { t, language, translateSystemNote } = useI18n();
   const { user } = useAuth();
   const [dispatching, setDispatching] = useState(false);
   const [retryingItemId, setRetryingItemId] = useState(null);
@@ -318,208 +324,204 @@ export default function CampaignsTab({
 
       {/* Live Queue Monitor (Campaign Runner & Anti-Spam moved to Relay & Settings) */}
       {false && (
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Left: Post & Target Selection */}
-        <div className="space-y-4 rounded-[24px] border border-[#dadde1] bg-[#f0f2f5]/45 p-5 lg:col-span-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-lg font-bold text-[#050505]">
-                {t('campaigns.title')}
-              </h2>
-              <p className="text-xs text-[#65676b]">
-                {t('campaigns.subtitle')}
-              </p>
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Left: Post & Target Selection */}
+          <div className="space-y-4 rounded-[24px] border border-[#dadde1] bg-[#f0f2f5]/45 p-5 lg:col-span-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-bold text-[#050505]">
+                  {t('campaigns.title')}
+                </h2>
+                <p className="text-xs text-[#65676b]">
+                  {t('campaigns.subtitle')}
+                </p>
+              </div>
+              <div className="flex rounded-full border border-[#dadde1] bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setField('mode', 'template')}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold transition ${mode === 'template' ? 'bg-[#1877f2] text-white' : 'text-[#65676b]'
+                    }`}
+                >
+                  {t('campaigns.useTemplate')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setField('mode', 'oneoff')}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold transition ${mode === 'oneoff' ? 'bg-[#1877f2] text-white' : 'text-[#65676b]'
+                    }`}
+                >
+                  {t('campaigns.oneOff')}
+                </button>
+              </div>
             </div>
-            <div className="flex rounded-full border border-[#dadde1] bg-white p-0.5">
-              <button
-                type="button"
-                onClick={() => setField('mode', 'template')}
-                className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
-                  mode === 'template' ? 'bg-[#1877f2] text-white' : 'text-[#65676b]'
-                }`}
-              >
-                {t('campaigns.useTemplate')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setField('mode', 'oneoff')}
-                className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
-                  mode === 'oneoff' ? 'bg-[#1877f2] text-white' : 'text-[#65676b]'
-                }`}
-              >
-                {t('campaigns.oneOff')}
-              </button>
-            </div>
-          </div>
 
-          {mode === 'template' ? (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-semibold text-[#050505]">{t('campaigns.selectTemplate')}</label>
+            {mode === 'template' ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-[#050505]">{t('campaigns.selectTemplate')}</label>
+                  {activeTemplate && (
+                    <MediaSourceBadge source={activeTemplate} compact />
+                  )}
+                </div>
+                <select
+                  value={effectiveTemplateId}
+                  onChange={(e) => setField('selectedTemplateId', e.target.value)}
+                  className="w-full rounded-xl border border-[#dadde1] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#1877f2]"
+                >
+                  {templates.length === 0 && <option value="">{t('campaigns.noTemplates')}</option>}
+                  {templates.map((tpl) => {
+                    const srcLabel =
+                      normalizeMediaSource(tpl) === 'local'
+                        ? t('mediaSource.optionLocal')
+                        : t('mediaSource.optionCloud');
+                    return (
+                      <option key={tpl.id} value={tpl.id}>
+                        [{tpl.category}] {tpl.title} • {srcLabel} ({t('campaigns.mediaFiles', { count: tpl.media?.length || 0 })})
+                      </option>
+                    );
+                  })}
+                </select>
                 {activeTemplate && (
-                  <MediaSourceBadge source={activeTemplate} compact />
+                  <div
+                    className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] leading-snug ${normalizeMediaSource(activeTemplate) === 'local'
+                      ? 'border-[#31a24c]/30 bg-[#31a24c]/10 text-[#1b6e2d]'
+                      : 'border-[#f5b914]/45 bg-[#f5b914]/15 text-[#7a5400]'
+                      }`}
+                  >
+                    <MediaSourceBadge source={activeTemplate} compact className="mt-0.5" />
+                    <span>
+                      {normalizeMediaSource(activeTemplate) === 'local'
+                        ? t('mediaSource.campaignNoticeLocal')
+                        : t('mediaSource.campaignNoticeCloud')}
+                    </span>
+                  </div>
                 )}
               </div>
+            ) : (
+              <div className="space-y-2.5">
+                <input
+                  type="text"
+                  value={oneOff.opening_text}
+                  onChange={(e) =>
+                    setField('oneOff', { ...oneOff, opening_text: e.target.value })
+                  }
+                  placeholder="ประโยคเปิด (รองรับ {random:a|b})"
+                  className="w-full rounded-xl border border-[#dadde1] bg-white px-3.5 py-2 text-sm outline-none focus:border-[#1877f2]"
+                />
+                <textarea
+                  rows={4}
+                  value={oneOff.description}
+                  onChange={(e) =>
+                    setField('oneOff', { ...oneOff, description: e.target.value })
+                  }
+                  placeholder="เนื้อหาโพสต์..."
+                  className="w-full rounded-xl border border-[#dadde1] bg-white p-3 text-sm outline-none focus:border-[#1877f2]"
+                />
+              </div>
+            )}
+
+            {/* Target Group Category */}
+            <div>
+              <label className="text-xs font-semibold text-[#050505]">
+                {t('campaigns.targetCategory')}
+              </label>
               <select
-                value={effectiveTemplateId}
-                onChange={(e) => setField('selectedTemplateId', e.target.value)}
-                className="w-full rounded-xl border border-[#dadde1] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#1877f2]"
+                value={effectiveCategoryId}
+                onChange={(e) => setField('selectedCategoryId', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-[#dadde1] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#1877f2]"
               >
-                {templates.length === 0 && <option value="">{t('campaigns.noTemplates')}</option>}
-                {templates.map((tpl) => {
-                  const srcLabel =
-                    normalizeMediaSource(tpl) === 'local'
-                      ? t('mediaSource.optionLocal')
-                      : t('mediaSource.optionCloud');
+                {categories.length === 0 && <option value="">{t('campaigns.noCategories')}</option>}
+                {categories.map((c) => {
+                  const cnt = groups.filter((g) => g.category_id === c.id && g.enabled).length;
                   return (
-                    <option key={tpl.id} value={tpl.id}>
-                      [{tpl.category}] {tpl.title} • {srcLabel} ({t('campaigns.mediaFiles', { count: tpl.media?.length || 0 })})
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({t('campaigns.enabledGroupsCount', { count: cnt })})
                     </option>
                   );
                 })}
               </select>
-              {activeTemplate && (
-                <div
-                  className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] leading-snug ${
-                    normalizeMediaSource(activeTemplate) === 'local'
-                      ? 'border-[#31a24c]/30 bg-[#31a24c]/10 text-[#1b6e2d]'
-                      : 'border-[#f5b914]/45 bg-[#f5b914]/15 text-[#7a5400]'
-                  }`}
-                >
-                  <MediaSourceBadge source={activeTemplate} compact className="mt-0.5" />
-                  <span>
-                    {normalizeMediaSource(activeTemplate) === 'local'
-                      ? t('mediaSource.campaignNoticeLocal')
-                      : t('mediaSource.campaignNoticeCloud')}
+              <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#65676b]">
+                <span>
+                  {t('campaigns.targetsLabel')} <strong className="text-[#050505]">{targetGroups.length}</strong> {t('campaigns.groupsUnit')}
+                </span>
+                {approvalCount > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[#9a6b00]">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    {t('campaigns.approvalNotice', { count: approvalCount })}
                   </span>
-                </div>
-              )}
+                )}
+                {!extensionConnected && (
+                  <span className="inline-flex items-center gap-1 font-medium text-[#e41e3f]">
+                    <XCircle className="h-3.5 w-3.5" />
+                    {t('campaigns.extNotConnectedWarn')}
+                  </span>
+                )}
+              </div>
             </div>
-          ) : (
-            <div className="space-y-2.5">
-              <input
-                type="text"
-                value={oneOff.opening_text}
-                onChange={(e) =>
-                  setField('oneOff', { ...oneOff, opening_text: e.target.value })
-                }
-                placeholder="ประโยคเปิด (รองรับ {random:a|b})"
-                className="w-full rounded-xl border border-[#dadde1] bg-white px-3.5 py-2 text-sm outline-none focus:border-[#1877f2]"
-              />
-              <textarea
-                rows={4}
-                value={oneOff.description}
-                onChange={(e) =>
-                  setField('oneOff', { ...oneOff, description: e.target.value })
-                }
-                placeholder="เนื้อหาโพสต์..."
-                className="w-full rounded-xl border border-[#dadde1] bg-white p-3 text-sm outline-none focus:border-[#1877f2]"
-              />
-            </div>
-          )}
 
-          {/* Target Group Category */}
-          <div>
-            <label className="text-xs font-semibold text-[#050505]">
-              {t('campaigns.targetCategory')}
-            </label>
-            <select
-              value={effectiveCategoryId}
-              onChange={(e) => setField('selectedCategoryId', e.target.value)}
-              className="mt-1.5 w-full rounded-xl border border-[#dadde1] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#1877f2]"
-            >
-              {categories.length === 0 && <option value="">{t('campaigns.noCategories')}</option>}
-              {categories.map((c) => {
-                const cnt = groups.filter((g) => g.category_id === c.id && g.enabled).length;
-                return (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({t('campaigns.enabledGroupsCount', { count: cnt })})
-                  </option>
-                );
-              })}
-            </select>
-            <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#65676b]">
-              <span>
-                {t('campaigns.targetsLabel')} <strong className="text-[#050505]">{targetGroups.length}</strong> {t('campaigns.groupsUnit')}
-              </span>
-              {approvalCount > 0 && (
-                <span className="inline-flex items-center gap-1 text-[#9a6b00]">
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                  {t('campaigns.approvalNotice', { count: approvalCount })}
-                </span>
-              )}
-              {!extensionConnected && (
-                <span className="inline-flex items-center gap-1 font-medium text-[#e41e3f]">
-                  <XCircle className="h-3.5 w-3.5" />
-                  {t('campaigns.extNotConnectedWarn')}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Dry-Run Mode Switch */}
-          <div
-            className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${
-              dryRun
+            {/* Dry-Run Mode Switch */}
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${dryRun
                 ? 'border-[#f5b914]/40 bg-[#f5b914]/10 text-[#7a5400]'
                 : 'border-[#31a24c]/40 bg-[#31a24c]/10 text-[#1b6e2d]'
-            }`}
-          >
-            <div>
-              <p className="font-semibold">
-                {t('campaigns.dryRunTitle')}
-              </p>
-              <p className="text-[11px] opacity-85">
-                {dryRun ? t('campaigns.dryRunOnDesc') : t('campaigns.dryRunOffDesc')}
-              </p>
+                }`}
+            >
+              <div>
+                <p className="font-semibold">
+                  {t('campaigns.dryRunTitle')}
+                </p>
+                <p className="text-[11px] opacity-85">
+                  {dryRun ? t('campaigns.dryRunOnDesc') : t('campaigns.dryRunOffDesc')}
+                </p>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 font-semibold">
+                <input
+                  type="checkbox"
+                  checked={dryRun}
+                  onChange={(e) => setField('dryRun', e.target.checked)}
+                  className="h-4 w-4 accent-[#1877f2]"
+                />
+                <span>{dryRun ? t('campaigns.dryRunOnLabel') : t('campaigns.dryRunOffLabel')}</span>
+              </label>
             </div>
-            <label className="flex cursor-pointer items-center gap-2 font-semibold">
-              <input
-                type="checkbox"
-                checked={dryRun}
-                onChange={(e) => setField('dryRun', e.target.checked)}
-                className="h-4 w-4 accent-[#1877f2]"
-              />
-              <span>{dryRun ? t('campaigns.dryRunOnLabel') : t('campaigns.dryRunOffLabel')}</span>
-            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() =>
+                  activeTemplate &&
+                  onOpenPreview(activeTemplate, targetGroups[0]?.label || 'Group')
+                }
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#1877f2] bg-white px-4 py-2 text-xs font-semibold text-[#1877f2] hover:bg-[#e7f3ff]"
+              >
+                <Eye className="h-4 w-4" />
+                {t('campaigns.previewResult')}
+              </button>
+
+              <ActionButton
+                type="button"
+                loading={dispatching}
+                progressText={t('campaigns.sendingQueue')}
+                disabled={targetGroups.length === 0 || isBlockedByRed}
+                onClick={handleDispatch}
+                className="rounded-full bg-[#1877f2] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#166fe5]"
+              >
+                <Rocket className="mr-1 inline h-4 w-4" />
+                {t('campaigns.postNow')}
+              </ActionButton>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() =>
-                activeTemplate &&
-                onOpenPreview(activeTemplate, targetGroups[0]?.label || 'Group')
-              }
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#1877f2] bg-white px-4 py-2 text-xs font-semibold text-[#1877f2] hover:bg-[#e7f3ff]"
-            >
-              <Eye className="h-4 w-4" />
-              {t('campaigns.previewResult')}
-            </button>
-
-            <ActionButton
-              type="button"
-              loading={dispatching}
-              progressText={t('campaigns.sendingQueue')}
-              disabled={targetGroups.length === 0 || isBlockedByRed}
-              onClick={handleDispatch}
-              className="rounded-full bg-[#1877f2] px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#166fe5]"
-            >
-              <Rocket className="mr-1 inline h-4 w-4" />
-              {t('campaigns.postNow')}
-            </ActionButton>
+          {/* Right: Anti-Spam Guard */}
+          <div className="lg:col-span-6">
+            <AntiSpamGuard
+              config={antiSpam}
+              onChange={(next) => setField('antiSpam', next)}
+              contentForCheck={activeTemplate || {}}
+            />
           </div>
         </div>
-
-        {/* Right: Anti-Spam Guard */}
-        <div className="lg:col-span-6">
-          <AntiSpamGuard
-            config={antiSpam}
-            onChange={(next) => setField('antiSpam', next)}
-            contentForCheck={activeTemplate || {}}
-          />
-        </div>
-      </div>
       )}
 
       {/* Live Queue Monitor */}
@@ -627,22 +629,27 @@ export default function CampaignsTab({
               const estSecs = totalEstSec % 60;
               const estLabel =
                 remainingCount > 0 &&
-                (run.status === 'running' || run.status === 'paused' || run.status === 'pending')
+                  (run.status === 'running' || run.status === 'paused' || run.status === 'pending')
                   ? `~${estMins > 0 ? `${estMins}m ` : ''}${estSecs}s`
                   : '';
               const isActiveCard = run.status === 'running' || run.status === 'paused';
+              const runOwner = parseRunOwner(run);
+              const isOtherBrowserRun = !isRunOwnedByCurrentBrowser(run, user?.id);
+              const ownerBrand = runOwner.hasOwnerTag
+                ? getBrowserBrandStyle(runOwner.browserKey || runOwner.browserShort)
+                : null;
+              const displayCampaignTitle = stripOwnerMarker(run.campaign_title);
 
               return (
                 <div
                   key={run.id}
                   id={`queue-run-${run.id}`}
-                  className={`scroll-mt-24 rounded-2xl border transition ${
-                    isActiveCard
-                      ? 'border-[#1877f2]/60 bg-[#e7f3ff]/35 shadow-sm ring-1 ring-[#1877f2]/15'
-                      : queueNumber !== null
-                        ? 'border-[#f5b914]/50 bg-[#fff8e1]/30'
-                        : 'border-[#dadde1] bg-[#f0f2f5]/40'
-                  }`}
+                  className={`scroll-mt-24 rounded-2xl border transition ${isActiveCard
+                    ? 'border-[#1877f2]/60 bg-[#e7f3ff]/35 shadow-sm ring-1 ring-[#1877f2]/15'
+                    : queueNumber !== null
+                      ? 'border-[#f5b914]/50 bg-[#fff8e1]/30'
+                      : 'border-[#dadde1] bg-[#f0f2f5]/40'
+                    }`}
                 >
                   {/* Run Header */}
                   <div className="flex flex-col gap-2.5 rounded-t-2xl border-b border-[#dadde1] bg-white px-3 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-4 sm:py-3">
@@ -661,11 +668,10 @@ export default function CampaignsTab({
                       />
                       {queueNumber !== null && (
                         <span
-                          className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10px] font-bold sm:text-[11px] ${
-                            isActiveCard
-                              ? 'bg-[#1877f2] text-white shadow-xs'
-                              : 'bg-[#f5b914]/25 text-[#7a5400]'
-                          }`}
+                          className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10px] font-bold sm:text-[11px] ${isActiveCard
+                            ? 'bg-[#1877f2] text-white shadow-xs'
+                            : 'bg-[#f5b914]/25 text-[#7a5400]'
+                            }`}
                         >
                           {isActiveCard
                             ? t('campaigns.queuePositionActive', { num: queueNumber })
@@ -676,15 +682,36 @@ export default function CampaignsTab({
                         className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10px] font-semibold sm:px-3 sm:py-1 sm:text-xs ${badge.cls}`}
                       >
                         <BadgeIcon
-                          className={`h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5 ${
-                            run.status === 'running' ? 'animate-spin' : ''
-                          }`}
+                          className={`h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5 ${run.status === 'running' ? 'animate-spin' : ''
+                            }`}
                         />
                         {t(badge.key)}
                       </span>
                       <span className="min-w-0 text-xs font-semibold leading-snug text-[#050505] sm:text-sm">
-                        {run.campaign_title}
+                        {displayCampaignTitle}
                       </span>
+                      {runOwner.hasOwnerTag && ownerBrand && (
+                        <span
+                          title={
+                            isOtherBrowserRun
+                              ? language === 'th'
+                                ? `กำลังรันบน ${runOwner.displayLabel} (ดูได้อย่างเดียว ห้ามควบคุมข้ามเบราว์เซอร์)`
+                                : language === 'lo'
+                                  ? `ກຳລັງເຮັດວຽກເທິງ ${runOwner.displayLabel} (ເບິ່ງໄດ້ຢ່າງດຽວ ຫ້າມຄວບຄຸມຂ້າມບຣາວເຊີ)`
+                                  : `Running on ${runOwner.displayLabel} (read-only on this browser)`
+                              : runOwner.displayLabel
+                          }
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold leading-none ${ownerBrand.badgeClass}`}
+                        >
+                          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ownerBrand.dotClass}`} />
+                          <span>{runOwner.displayLabel}</span>
+                          {isOtherBrowserRun && (
+                            <span className="font-normal opacity-80">
+                              • {language === 'th' ? 'เบราว์เซอร์อื่น' : language === 'lo' ? 'ບຣາວເຊີອື່ນ' : 'Other browser'}
+                            </span>
+                          )}
+                        </span>
+                      )}
                       <span className="whitespace-nowrap text-[10px] text-[#65676b] sm:text-xs">
                         {t('campaigns.successRatio', { ok: successCount, total: run.items.length })}
                       </span>
@@ -696,8 +723,26 @@ export default function CampaignsTab({
                       )}
                     </div>
 
-                    {/* Manual Controls (compact single-line friendly) */}
+                    {/* Manual Controls: Resume/Retry locked to owning browser, while Pause/Stop work remotely from any browser */}
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {isOtherBrowserRun && (run.status === 'running' || run.status === 'paused' || run.status === 'pending') && (
+                        <span
+                          title={
+                            language === 'th'
+                              ? `เริ่มต่อ/Resume ได้เฉพาะบน ${runOwner.displayLabel} แต่สั่ง Pause/หยุดจากเบราว์เซอร์นี้ได้`
+                              : language === 'lo'
+                                ? `ເລີ່ມຕໍ່/Resume ໄດ້ສະເພາະເທິງ ${runOwner.displayLabel} ແຕ່ສັ່ງ Pause/ຢຸດຈາກບຣາວເຊີນີ້ໄດ້`
+                                : `Resume only on ${runOwner.displayLabel}; Pause/Stop works remotely here`
+                          }
+                          className="inline-flex items-center gap-1 rounded-full border border-[#dadde1] bg-[#f8fafc] px-2 py-0.5 text-[10px] font-medium text-[#65676b]"
+                        >
+                          {language === 'th'
+                            ? `เจ้าของ: ${runOwner.displayLabel}`
+                            : language === 'lo'
+                              ? `ເຈົ້າຂອງ: ${runOwner.displayLabel}`
+                              : `Owner: ${runOwner.displayLabel}`}
+                        </span>
+                      )}
                       {run.status === 'running' && (
                         <ActionButton
                           type="button"
@@ -716,7 +761,7 @@ export default function CampaignsTab({
                           {t('campaigns.pause')}
                         </ActionButton>
                       )}
-                      {run.status === 'paused' && (
+                      {run.status === 'paused' && !isOtherBrowserRun && (
                         <ActionButton
                           type="button"
                           loading={controlBusyId === `resume-${run.id}`}
@@ -762,110 +807,97 @@ export default function CampaignsTab({
                       {(run.status === 'completed' ||
                         run.status === 'stopped' ||
                         run.status === 'failed') && (
-                        <button
-                          type="button"
-                          onClick={() => setPostRunTarget(run)}
-                          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#31a24c] bg-[#31a24c]/10 px-2.5 py-1 text-[10px] font-semibold text-[#1b6e2d] hover:bg-[#31a24c]/20 sm:px-3 sm:text-[11px]"
-                        >
-                          <Rocket className="h-3 w-3 shrink-0" />
-                          {t('campaigns.postRunBtn')}
-                        </button>
-                      )}
+                          <button
+                            type="button"
+                            onClick={() => setPostRunTarget(run)}
+                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#31a24c] bg-[#31a24c]/10 px-2.5 py-1 text-[10px] font-semibold text-[#1b6e2d] hover:bg-[#31a24c]/20 sm:px-3 sm:text-[11px]"
+                          >
+                            <Rocket className="h-3 w-3 shrink-0" />
+                            {t('campaigns.postRunBtn')}
+                          </button>
+                        )}
                       {(run.status === 'stopped' ||
                         run.status === 'failed' ||
                         run.status === 'paused' ||
                         (run.status === 'completed' &&
                           (run.items || []).some((it) => it.status !== 'success'))) && (() => {
-                        const allItems = run.items || [];
-                        // Include failed, skipped, needs_review, pending, and interrupted running items
-                        // so resuming continues from the problem item through every unfinished item in queue order.
-                        const issueItems = allItems.filter((it) => it.status !== 'success');
-                        const menuOpen = rerunMenuRunId === run.id;
-                        return (
-                          <div
-                            data-rerun-menu={run.id}
-                            className="relative"
-                            onMouseEnter={() => {
-                              if (window.matchMedia?.('(hover: hover)').matches) {
-                                clearTimeout(rerunCloseTimerRef.current);
-                                setRerunMenuRunId(run.id);
-                              }
-                            }}
-                            onMouseLeave={() => {
-                              if (window.matchMedia?.('(hover: hover)').matches) {
-                                rerunCloseTimerRef.current = setTimeout(() => {
-                                  setRerunMenuRunId((prev) => (prev === run.id ? null : prev));
-                                }, 140);
-                              }
-                            }}
-                          >
-                            <ActionButton
-                              type="button"
-                              loading={controlBusyId === `restart-${run.id}`}
-                              progressText={t('campaigns.restartingRunBtn')}
-                              onClick={() => {
-                                setRerunMenuRunId((prev) => (prev === run.id ? null : run.id));
-                              }}
-                              className="rounded-full bg-[#1877f2] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#166fe5] sm:px-3 sm:text-xs"
-                            >
-                              <RotateCcw className="mr-1 inline h-3.5 w-3.5" />
-                              {t('campaigns.restartRunBtn')}
-                            </ActionButton>
-
-                            {menuOpen && (
-                              <div className="absolute left-0 top-full z-40 mt-1.5 w-60 overflow-hidden rounded-2xl border border-[#dadde1] bg-white p-1.5 shadow-xl sm:left-auto sm:right-0">
-                                <button
+                            const allItems = run.items || [];
+                            // Include failed, skipped, needs_review, pending, and interrupted running items
+                            // so resuming continues from the problem item through every unfinished item in queue order.
+                            const issueItems = allItems.filter((it) => it.status !== 'success');
+                            const menuOpen = rerunMenuRunId === run.id;
+                            return (
+                              <div
+                                data-rerun-menu={run.id}
+                                className="relative"
+                              >
+                                <ActionButton
                                   type="button"
-                                  onClick={async () => {
-                                    setRerunMenuRunId(null);
-                                    setControlBusyId(`restart-${run.id}`);
-                                    try {
-                                      if (onScopedRerun) {
-                                        await onScopedRerun(run, allItems, { scope: 'all' });
-                                      } else {
-                                        await onRestartRun?.(run, antiSpam, dryRun);
-                                      }
-                                    } finally {
-                                      setControlBusyId(null);
-                                    }
-                                  }}
-                                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#e7f3ff] hover:text-[#1877f2]"
-                                >
-                                  <span>{t('campaigns.scopeAllTitle', { count: allItems.length })}</span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  disabled={issueItems.length === 0}
-                                  onClick={async () => {
-                                    setRerunMenuRunId(null);
-                                    setControlBusyId(`restart-${run.id}`);
-                                    try {
-                                      await onScopedRerun?.(run, issueItems, { scope: 'issues' });
-                                    } finally {
-                                      setControlBusyId(null);
-                                    }
-                                  }}
-                                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#b45309] hover:bg-[#fffbeb] disabled:cursor-not-allowed disabled:opacity-40"
-                                >
-                                  <span>{t('campaigns.scopeIssuesTitle', { count: issueItems.length })}</span>
-                                </button>
-
-                                <button
-                                  type="button"
+                                  loading={controlBusyId === `restart-${run.id}`}
+                                  progressText={t('campaigns.restartingRunBtn')}
                                   onClick={() => {
-                                    setRerunMenuRunId(null);
-                                    setPostRunTarget(run);
+                                    setRerunMenuRunId((prev) => (prev === run.id ? null : run.id));
                                   }}
-                                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#1b6e2d] hover:bg-[#31a24c]/10"
+                                  className="rounded-full bg-[#1877f2] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#166fe5] sm:px-3 sm:text-xs"
                                 >
-                                  <span>{t('campaigns.scopeSuspectTitle', { count: allItems.length })}</span>
-                                </button>
+                                  <RotateCcw className="mr-1 inline h-3.5 w-3.5" />
+                                  {t('campaigns.restartRunBtn')}
+                                </ActionButton>
+
+                                {menuOpen && (
+                                  <div className="absolute left-0 top-full z-40 mt-1.5 w-60 overflow-hidden rounded-2xl border border-[#dadde1] bg-white p-1.5 shadow-xl sm:left-auto sm:right-0">
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        setRerunMenuRunId(null);
+                                        setControlBusyId(`restart-${run.id}`);
+                                        try {
+                                          if (onScopedRerun) {
+                                            await onScopedRerun(run, allItems, { scope: 'all' });
+                                          } else {
+                                            await onRestartRun?.(run, antiSpam, dryRun);
+                                          }
+                                        } finally {
+                                          setControlBusyId(null);
+                                        }
+                                      }}
+                                      className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#e7f3ff] hover:text-[#1877f2]"
+                                    >
+                                      <span>{t('campaigns.scopeAllTitle', { count: allItems.length })}</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={issueItems.length === 0}
+                                      onClick={async () => {
+                                        setRerunMenuRunId(null);
+                                        setControlBusyId(`restart-${run.id}`);
+                                        try {
+                                          await onScopedRerun?.(run, issueItems, { scope: 'issues' });
+                                        } finally {
+                                          setControlBusyId(null);
+                                        }
+                                      }}
+                                      className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#b45309] hover:bg-[#fffbeb] disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                      <span>{t('campaigns.scopeIssuesTitle', { count: issueItems.length })}</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setRerunMenuRunId(null);
+                                        setPostRunTarget(run);
+                                      }}
+                                      className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#1b6e2d] hover:bg-[#31a24c]/10"
+                                    >
+                                      <span>{t('campaigns.scopeSuspectTitle', { count: allItems.length })}</span>
+                                    </button>
+                                  </div>
+                                )}
                               </div>
-                            )}
-                          </div>
-                        );
-                      })()}
+                            );
+                          })()}
                       {extensionConnected && (
                         <button
                           type="button"
@@ -923,8 +955,8 @@ export default function CampaignsTab({
                       );
                       const activeCooldown =
                         cooldownState &&
-                        cooldownState.runId === run.id &&
-                        cooldownState.remainingSec > 0
+                          cooldownState.runId === run.id &&
+                          cooldownState.remainingSec > 0
                           ? cooldownState
                           : null;
                       const firstPendingIdx = sortedItems.findIndex(
@@ -942,196 +974,193 @@ export default function CampaignsTab({
                           Boolean(activeCooldown) &&
                           run.status === 'running' &&
                           itemIdx === firstPendingIdx;
-                      const itemBadge = STATUS_BADGE[item.status] || STATUS_BADGE.pending;
-                      const ItemIcon = itemBadge.icon;
-                      const translatedNote = translateSystemNote(item.error_note);
-                      const logMeta = retryLogs.find((l) => l.job_item_id === item.id)?.payload;
-                      const tplTitle = logMeta?.template_title || '';
-                      const tplOrder = logMeta?.template_order || null;
-                      const itemMediaKind = logMeta?.media_kind || null;
-                      const isItemVideo = isVideoKind(itemMediaKind, logMeta?.has_video);
-                      const isActiveVideoRow =
-                        run.status === 'running' &&
-                        item.status === 'running' &&
-                        (isItemVideo || activeVideoGuard?.itemId === item.id);
-                      return (
-                        <React.Fragment key={item.id}>
-                          {showCooldownBefore && (
-                            <div className="flex items-center justify-center gap-2 bg-gradient-to-r from-[#fff8e1] via-[#fef0c7] to-[#fff8e1] px-3 py-2 text-center text-[11px] font-bold text-[#7a5400]">
-                              <Clock className="h-3.5 w-3.5 shrink-0 animate-pulse text-[#b57c00]" />
-                              <span>
-                                {activeCooldown.reason === 'batch_cooldown'
-                                  ? t('campaigns.cooldownBatch', {
+                        const itemBadge = STATUS_BADGE[item.status] || STATUS_BADGE.pending;
+                        const ItemIcon = itemBadge.icon;
+                        const translatedNote = translateSystemNote(item.error_note);
+                        const logMeta = retryLogs.find((l) => l.job_item_id === item.id)?.payload;
+                        const tplTitle = logMeta?.template_title || '';
+                        const tplOrder = logMeta?.template_order || null;
+                        const itemMediaKind = logMeta?.media_kind || null;
+                        const isItemVideo = isVideoKind(itemMediaKind, logMeta?.has_video);
+                        const isActiveVideoRow =
+                          run.status === 'running' &&
+                          item.status === 'running' &&
+                          (isItemVideo || activeVideoGuard?.itemId === item.id);
+                        return (
+                          <React.Fragment key={item.id}>
+                            {showCooldownBefore && (
+                              <div className="flex items-center justify-center gap-2 bg-gradient-to-r from-[#fff8e1] via-[#fef0c7] to-[#fff8e1] px-3 py-2 text-center text-[11px] font-bold text-[#7a5400]">
+                                <Clock className="h-3.5 w-3.5 shrink-0 animate-pulse text-[#b57c00]" />
+                                <span>
+                                  {activeCooldown.reason === 'batch_cooldown'
+                                    ? t('campaigns.cooldownBatch', {
                                       count: activeCooldown.batchSize,
                                       time: formatCountdown(activeCooldown.remainingSec),
                                     })
-                                  : t('campaigns.cooldownDelay', {
+                                    : t('campaigns.cooldownDelay', {
                                       time: formatCountdown(activeCooldown.remainingSec),
                                       min: activeCooldown.minDelaySec,
                                       max: activeCooldown.maxDelaySec,
                                     })}
-                              </span>
-                            </div>
-                          )}
-                        <div
-                          id={`queue-item-${item.id}`}
-                          className={`scroll-mt-24 flex flex-col gap-2 px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-4 ${
-                            isActiveVideoRow
-                              ? 'bg-[#7c3aed]/[0.06] ring-1 ring-inset ring-[#7c3aed]/25'
-                              : ''
-                          }`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {tplTitle && (
-                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e7f3ff] px-2 py-0.5 text-[10px] font-semibold text-[#1877f2]">
-                                  {tplOrder ? `#${tplOrder}` : ''} {tplTitle}
                                 </span>
-                              )}
-                              {itemMediaKind && (
-                                <MediaKindBadge
-                                  kind={itemMediaKind}
-                                  compact
-                                  pulse={isActiveVideoRow}
-                                />
-                              )}
-                              {isActiveVideoRow && (
-                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#7c3aed] px-2 py-0.5 text-[10px] font-semibold text-white">
-                                  {t('campaigns.videoGuardLocked')}
-                                </span>
-                              )}
-                              <a
-                                href={item.group_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex max-w-full items-center gap-1 text-[11px] font-semibold text-[#1877f2] hover:underline sm:text-xs"
-                              >
-                                <span className="truncate">{item.group_label || item.group_url}</span>
-                                <ExternalLink className="h-3 w-3 shrink-0 opacity-80" />
-                              </a>
-                            </div>
-                            <p className="truncate text-[10px] text-[#65676b] sm:text-[11px]">
-                              {item.rendered_text}
-                            </p>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:justify-end sm:gap-2">
-                            {translatedNote.label && (
-                              <span
-                                title={translatedNote.raw || undefined}
-                                className={`max-w-full truncate rounded-full px-2 py-0.5 text-[10px] sm:max-w-[260px] sm:px-2.5 sm:text-[11px] ${
-                                  item.status === 'failed'
-                                    ? 'bg-[#e41e3f]/10 font-mono text-[#e41e3f]'
-                                    : 'bg-[#f5b914]/15 text-[#9a6b00]'
-                                }`}
-                              >
-                                {translatedNote.label}
-                              </span>
+                              </div>
                             )}
-                            <span
-                              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold sm:px-2.5 sm:text-[11px] ${itemBadge.cls}`}
+                            <div
+                              id={`queue-item-${item.id}`}
+                              className={`scroll-mt-24 flex flex-col gap-2 px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-4 ${isActiveVideoRow
+                                ? 'bg-[#7c3aed]/[0.06] ring-1 ring-inset ring-[#7c3aed]/25'
+                                : ''
+                                }`}
                             >
-                              <ItemIcon
-                                className={`h-3 w-3 shrink-0 ${
-                                  item.status === 'running' ? 'animate-spin' : ''
-                                }`}
-                              />
-                              {t(itemBadge.key)}
-                            </span>
-
-                            {item.status === 'pending' &&
-                              (run.status === 'running' || run.status === 'paused') && (
-                              <>
-                                <ActionButton
-                                  type="button"
-                                  loading={controlBusyId === `now-${item.id}`}
-                                  progressText={t('campaigns.retryingBtn')}
-                                  onClick={async () => {
-                                    setControlBusyId(`now-${item.id}`);
-                                    try {
-                                      await onRunItemNow?.(run, item, antiSpam, dryRun);
-                                    } finally {
-                                      setControlBusyId(null);
-                                    }
-                                  }}
-                                  className="rounded-full bg-[#1877f2] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#166fe5]"
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {tplTitle && (
+                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e7f3ff] px-2 py-0.5 text-[10px] font-semibold text-[#1877f2]">
+                                      {tplOrder ? `#${tplOrder}` : ''} {tplTitle}
+                                    </span>
+                                  )}
+                                  {itemMediaKind && (
+                                    <MediaKindBadge
+                                      kind={itemMediaKind}
+                                      compact
+                                      pulse={isActiveVideoRow}
+                                    />
+                                  )}
+                                  {isActiveVideoRow && (
+                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#7c3aed] px-2 py-0.5 text-[10px] font-semibold text-white">
+                                      {t('campaigns.videoGuardLocked')}
+                                    </span>
+                                  )}
+                                  <a
+                                    href={item.group_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex max-w-full items-center gap-1 text-[11px] font-semibold text-[#1877f2] hover:underline sm:text-xs"
+                                  >
+                                    <span className="truncate">{item.group_label || item.group_url}</span>
+                                    <ExternalLink className="h-3 w-3 shrink-0 opacity-80" />
+                                  </a>
+                                </div>
+                                <p className="truncate text-[10px] text-[#65676b] sm:text-[11px]">
+                                  {item.rendered_text}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:justify-end sm:gap-2">
+                                {translatedNote.label && (
+                                  <span
+                                    title={translatedNote.raw || undefined}
+                                    className={`max-w-full truncate rounded-full px-2 py-0.5 text-[10px] sm:max-w-[260px] sm:px-2.5 sm:text-[11px] ${item.status === 'failed'
+                                      ? 'bg-[#e41e3f]/10 font-mono text-[#e41e3f]'
+                                      : 'bg-[#f5b914]/15 text-[#9a6b00]'
+                                      }`}
+                                  >
+                                    {translatedNote.label}
+                                  </span>
+                                )}
+                                <span
+                                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold sm:px-2.5 sm:text-[11px] ${itemBadge.cls}`}
                                 >
-                                  <Zap className="mr-1 inline h-3 w-3" />
-                                  {t('campaigns.runItemNowBtn')}
-                                </ActionButton>
+                                  <ItemIcon
+                                    className={`h-3 w-3 shrink-0 ${item.status === 'running' ? 'animate-spin' : ''
+                                      }`}
+                                  />
+                                  {t(itemBadge.key)}
+                                </span>
 
-                                <ActionButton
-                                  type="button"
-                                  loading={controlBusyId === `skip-${item.id}`}
-                                  onClick={async () => {
-                                    setControlBusyId(`skip-${item.id}`);
-                                    try {
-                                      await onSkipItem?.(run.id, item.id);
-                                    } finally {
-                                      setControlBusyId(null);
-                                    }
-                                  }}
-                                  className="rounded-full border border-[#dadde1] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#65676b] hover:border-[#f5b914] hover:bg-[#f5b914]/15 hover:text-[#7a5400]"
-                                >
-                                  <SkipForward className="mr-1 inline h-3 w-3" />
-                                  {t('campaigns.skipBtn')}
-                                </ActionButton>
-                              </>
-                            )}
+                                {item.status === 'pending' &&
+                                  (run.status === 'running' || run.status === 'paused') && (
+                                    <>
+                                      <ActionButton
+                                        type="button"
+                                        loading={controlBusyId === `now-${item.id}`}
+                                        progressText={t('campaigns.retryingBtn')}
+                                        onClick={async () => {
+                                          setControlBusyId(`now-${item.id}`);
+                                          try {
+                                            await onRunItemNow?.(run, item, antiSpam, dryRun);
+                                          } finally {
+                                            setControlBusyId(null);
+                                          }
+                                        }}
+                                        className="rounded-full bg-[#1877f2] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#166fe5]"
+                                      >
+                                        <Zap className="mr-1 inline h-3 w-3" />
+                                        {t('campaigns.runItemNowBtn')}
+                                      </ActionButton>
 
-                            {isActiveVideoRow && onEmergencyStopVideo && (
-                              <ActionButton
-                                type="button"
-                                onClick={onEmergencyStopVideo}
-                                className="rounded-full bg-[#e41e3f] px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-[#c81835] sm:text-[11px]"
-                              >
-                                <OctagonX className="mr-1 inline h-3 w-3" />
-                                {t('campaigns.videoGuardStopBtn')}
-                              </ActionButton>
-                            )}
+                                      <ActionButton
+                                        type="button"
+                                        loading={controlBusyId === `skip-${item.id}`}
+                                        onClick={async () => {
+                                          setControlBusyId(`skip-${item.id}`);
+                                          try {
+                                            await onSkipItem?.(run.id, item.id);
+                                          } finally {
+                                            setControlBusyId(null);
+                                          }
+                                        }}
+                                        className="rounded-full border border-[#dadde1] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#65676b] hover:border-[#f5b914] hover:bg-[#f5b914]/15 hover:text-[#7a5400]"
+                                      >
+                                        <SkipForward className="mr-1 inline h-3 w-3" />
+                                        {t('campaigns.skipBtn')}
+                                      </ActionButton>
+                                    </>
+                                  )}
 
-                            {!isActiveVideoRow && item.status === 'running' && (
-                              <ActionButton
-                                type="button"
-                                loading={controlBusyId === `stop-${run.id}`}
-                                onClick={async () => {
-                                  setControlBusyId(`stop-${run.id}`);
-                                  try {
-                                    await onStopRun?.(run.id);
-                                  } finally {
-                                    setControlBusyId(null);
-                                  }
-                                }}
-                                className="rounded-full bg-[#e41e3f] px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-[#c81835] sm:text-[11px]"
-                              >
-                                <OctagonX className="mr-1 inline h-3 w-3" />
-                                {t('campaigns.killSwitch')}
-                              </ActionButton>
-                            )}
+                                {isActiveVideoRow && onEmergencyStopVideo && (
+                                  <ActionButton
+                                    type="button"
+                                    onClick={onEmergencyStopVideo}
+                                    className="rounded-full bg-[#e41e3f] px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-[#c81835] sm:text-[11px]"
+                                  >
+                                    <OctagonX className="mr-1 inline h-3 w-3" />
+                                    {t('campaigns.videoGuardStopBtn')}
+                                  </ActionButton>
+                                )}
 
-                            {(item.status === 'failed' || item.status === 'skipped') && (
-                              <ActionButton
-                                type="button"
-                                loading={retryingItemId === item.id}
-                                progressText={t('campaigns.retryingBtn')}
-                                onClick={async () => {
-                                  setRetryingItemId(item.id);
-                                  try {
-                                    await onRetryItem(run, item, antiSpam, dryRun);
-                                  } finally {
-                                    setRetryingItemId(null);
-                                  }
-                                }}
-                                className="rounded-full border border-[#1877f2] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#1877f2] hover:bg-[#e7f3ff]"
-                              >
-                                <RotateCcw className="mr-1 inline h-3 w-3" />
-                                {t('campaigns.retryBtn')}
-                              </ActionButton>
-                            )}
-                          </div>
-                        </div>
-                        </React.Fragment>
-                      );
-                    });
+                                {!isActiveVideoRow && item.status === 'running' && (
+                                  <ActionButton
+                                    type="button"
+                                    loading={controlBusyId === `stop-${run.id}`}
+                                    onClick={async () => {
+                                      setControlBusyId(`stop-${run.id}`);
+                                      try {
+                                        await onStopRun?.(run.id);
+                                      } finally {
+                                        setControlBusyId(null);
+                                      }
+                                    }}
+                                    className="rounded-full bg-[#e41e3f] px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-[#c81835] sm:text-[11px]"
+                                  >
+                                    <OctagonX className="mr-1 inline h-3 w-3" />
+                                    {t('campaigns.killSwitch')}
+                                  </ActionButton>
+                                )}
+
+                                {(item.status === 'failed' || item.status === 'skipped') && (
+                                  <ActionButton
+                                    type="button"
+                                    loading={retryingItemId === item.id}
+                                    progressText={t('campaigns.retryingBtn')}
+                                    onClick={async () => {
+                                      setRetryingItemId(item.id);
+                                      try {
+                                        await onRetryItem(run, item, antiSpam, dryRun);
+                                      } finally {
+                                        setRetryingItemId(null);
+                                      }
+                                    }}
+                                    className="rounded-full border border-[#1877f2] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#1877f2] hover:bg-[#e7f3ff]"
+                                  >
+                                    <RotateCcw className="mr-1 inline h-3 w-3" />
+                                    {t('campaigns.retryBtn')}
+                                  </ActionButton>
+                                )}
+                              </div>
+                            </div>
+                          </React.Fragment>
+                        );
+                      });
                     })()}
                   </div>
                 </div>
@@ -1143,14 +1172,38 @@ export default function CampaignsTab({
                 {/* Active & Waiting Queue Section (FIFO) */}
                 {queuedRuns.length > 0 && (
                   <div className="space-y-3">
-                    <div className="flex items-center gap-2">
-                      <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#1877f2]" />
-                      <h4 className="text-xs font-bold tracking-wide text-[#050505] sm:text-sm">
-                        {t('campaigns.queueActiveTitle')}
-                      </h4>
-                      <span className="rounded-full bg-[#e7f3ff] px-2 py-0.5 text-[10px] font-bold text-[#1877f2]">
-                        {queuedRuns.length}
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#1877f2]" />
+                        <h4 className="text-xs font-bold tracking-wide text-[#050505] sm:text-sm">
+                          {t('campaigns.queueActiveTitle')}
+                        </h4>
+                        <span className="rounded-full bg-[#e7f3ff] px-2 py-0.5 text-[10px] font-bold text-[#1877f2]">
+                          {queuedRuns.length}
+                        </span>
+                      </div>
+                      <ActionButton
+                        type="button"
+                        loading={controlBusyId === 'stop-all'}
+                        onClick={async () => {
+                          setControlBusyId('stop-all');
+                          try {
+                            for (const qRun of queuedRuns) {
+                              await onStopRun(qRun.id);
+                            }
+                          } finally {
+                            setControlBusyId(null);
+                          }
+                        }}
+                        className="rounded-full border border-[#e41e3f]/40 bg-[#e41e3f]/10 px-3 py-1 text-[10.5px] font-bold text-[#e41e3f] hover:bg-[#e41e3f] hover:text-white"
+                      >
+                        <OctagonX className="mr-1 inline h-3 w-3" />
+                        {language === 'th'
+                          ? `หยุดทั้งหมด (${queuedRuns.length})`
+                          : language === 'lo'
+                            ? `ຢຸດທັງໝົດ (${queuedRuns.length})`
+                            : `Stop All (${queuedRuns.length})`}
+                      </ActionButton>
                     </div>
                     <div className="space-y-3">
                       {queuedRuns.map((run, idx) => renderRunCard(run, idx + 1))}
@@ -1226,13 +1279,12 @@ export default function CampaignsTab({
                     </td>
                     <td className="px-3.5 py-2.5">
                       <span
-                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                          log.status === 'success'
-                            ? 'bg-[#31a24c]/15 text-[#31a24c]'
-                            : log.status === 'failed'
-                              ? 'bg-[#e41e3f]/10 text-[#e41e3f]'
-                              : 'bg-[#e7f3ff] text-[#1877f2]'
-                        }`}
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${log.status === 'success'
+                          ? 'bg-[#31a24c]/15 text-[#31a24c]'
+                          : log.status === 'failed'
+                            ? 'bg-[#e41e3f]/10 text-[#e41e3f]'
+                            : 'bg-[#e7f3ff] text-[#1877f2]'
+                          }`}
                       >
                         {log.status}
                       </span>

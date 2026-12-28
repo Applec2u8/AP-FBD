@@ -36,7 +36,7 @@ export const GUIDE_CONTENT = {
         steps: [
           { n: '1', title: 'Sign in & Install Extension', desc: 'Sign in with your account so your data is strictly isolated by user_id, then install/connect the AP-FBD Chrome Extension (v1.2.6+).' },
           { n: '2', title: 'Open Side Panel', desc: 'Click the AP-FBD icon in Chrome toolbar to open the dashboard side-by-side next to Facebook Groups.' },
-          { n: '3', title: 'Build → Group → Relay → Run', desc: 'Create a Template, import Facebook Group URLs, configure Delay & Anti-Spam in Relay & Settings, then launch.' },
+          { n: '3', title: 'Build → Group → Relay → Run', desc: 'Create a Template, import Facebook Group URLs, configure Delay & Anti-Spam in Start & Settings, then view results in Reports.' },
         ],
         mockup: {
           connected: 'Extension Connected',
@@ -102,7 +102,7 @@ export const GUIDE_CONTENT = {
       },
       relay: {
         title: '4. Relay Rules, Delay & Anti-Spam Settings',
-        lead: 'Relay & Settings is where you pair one or more Templates with one or more Group Categories, configure safe posting delays, and choose Dry-Run (Test) or Live mode.',
+        lead: 'Start & Settings is where you pair one or more Templates with one or more Group Categories, configure safe posting delays, and choose Dry-Run (Test) or Live mode.',
         steps: [
           { n: '1', title: 'Select Templates & Categories', desc: 'Click the Template and Group picker buttons to select multiple items (queue order #1, #2 is shown on each badge). You can also Preview any template inside the picker.' },
           { n: '2', title: 'Choose Schedule Mode', desc: 'Default is "Run Now (Recommended)" — launches immediately when you click the blue Run Now button on the saved rule card.' },
@@ -219,7 +219,7 @@ export const GUIDE_CONTENT = {
         steps: [
           { n: '1', title: 'เข้าสู่ระบบและเชื่อมต่อ Extension', desc: 'ล็อกอินบัญชีของคุณเพื่อแยกข้อมูลรายผู้ใช้ จากนั้นติดตั้ง/กด Reload Chrome Extension (v1.2.6+)' },
           { n: '2', title: 'เปิดใช้งานผ่าน Side Panel', desc: 'กดไอคอน AP-FBD บนแถบ Chrome เพื่อเปิดหน้าควบคุมคู่กับหน้าต่าง Facebook Group ทางด้านข้าง' },
-          { n: '3', title: 'ขั้นตอนหลัก 4 สเต็ป', desc: 'สร้าง Template → นำเข้า URL กลุ่ม → ตั้งค่า Delay & Anti-Spam ใน Relay & Settings → กดเริ่มดำเนินการ' },
+          { n: '3', title: 'ขั้นตอนหลัก 4 สเต็ป', desc: 'สร้าง Template → นำเข้า URL กลุ่ม → ตั้งค่า Delay & Anti-Spam ใน "เริ่มดำเนินการ & ตั้งค่า" → ดูผลลัพธ์ใน "ตารางรายงาน"' },
         ],
         mockup: {
           connected: 'Extension เชื่อมต่อแล้ว',
@@ -468,7 +468,7 @@ export const GUIDE_CONTENT = {
       },
       relay: {
         title: '4. ການສ້າງ Delay, ຕັ້ງຄ່າ Relay & Anti-Spam Guard',
-        lead: 'ໜ້າ "ຕາຕະລາງ & ຕັ້ງຄ່າ" ໃຊ້ຈັບຄູ່ Template (ເລືອກຫຼາຍໂຕໄດ້) ກັບໝວດໝູ່ກຸ່ມ ຕັ້ງຄ່າດີເລກັນສະແປມ ແລະ ເລືອກ Dry-Run ຫຼື Live Mode',
+        lead: 'ໜ້າ "ເລີ່ມດຳເນີນການ & ຕັ້ງຄ່າ" ໃຊ້ຈັບຄູ່ Template (ເລືອກຫຼາຍໂຕໄດ້) ກັບໝວດໝູ່ກຸ່ມ ຕັ້ງຄ່າດີເລກັນສະແປມ ແລະ ເລືອກ Dry-Run ຫຼື Live Mode ແລ້ວຕິດຕາມຜົນທີ່ໜ້າ "ຕາຕະລາງລາຍງານ"',
         steps: [
           { n: '1', title: 'ເລືອກ Template ແລະ ໝວດໝູ່ກຸ່ມ', desc: 'ກົດປຸ່ມເລືອກ Template / ກຸ່ມ ເພື່ອເບິ່ງລາຍລະອຽດຄົບ ເລືອກຫຼາຍໂຕໄດ້ພ້ອມປ້າຍລຳດັບ #1, #2' },
           { n: '2', title: 'ເລືອກເວລາດຳເນີນການ (ແນະນຳ: ດຳເນີນການທັນທີ)', desc: 'ຄ່າເລີ່ມຕົ້ນຄື "ດຳເນີນການທັນທີ" ກົດສ້າງແລ້ວກົດປຸ່ມສີຟ້າເພື່ອເລີ່ມໄດ້ເລີຍ' },

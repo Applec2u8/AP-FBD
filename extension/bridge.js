@@ -8,21 +8,40 @@ if (!window.__AP_FBO_BRIDGE_READY__) {
   const EXTENSION_VERSION = chrome.runtime.getManifest().version;
   const EXTENSION_ID = chrome.runtime.id;
 
-  function replyPong() {
-    window.postMessage(
-      {
-        source: 'AP_FBO_EXTENSION',
-        type: 'AP_FBO_PONG',
-        version: EXTENSION_VERSION,
-        extensionId: EXTENSION_ID,
-      },
-      '*'
-    );
+  function postPong(queueState = null) {
+    const payload = {
+      source: 'AP_FBO_EXTENSION',
+      type: 'AP_FBO_PONG',
+      version: EXTENSION_VERSION,
+      extensionId: EXTENSION_ID,
+      queueState,
+    };
+    window.postMessage(payload, '*');
     window.dispatchEvent(
       new CustomEvent('AP_FBO_PONG', {
-        detail: { version: EXTENSION_VERSION, extensionId: EXTENSION_ID },
+        detail: { version: EXTENSION_VERSION, extensionId: EXTENSION_ID, queueState },
       })
     );
+  }
+
+  function replyPong() {
+    try {
+      chrome.runtime.sendMessage({ type: 'GET_QUEUE_STATE' }, (resp) => {
+        if (chrome.runtime.lastError || !resp?.ok) {
+          postPong(null);
+        } else {
+          postPong({
+            isQueueProcessing: Boolean(resp.isQueueProcessing),
+            activeRunId: resp.activeRunId || null,
+            paused: Boolean(resp.paused),
+            stopped: Boolean(resp.stopped),
+            pendingCount: Number(resp.pendingCount || 0),
+          });
+        }
+      });
+    } catch {
+      postPong(null);
+    }
   }
 
   // Announce presence immediately and once DOM is ready
