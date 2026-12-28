@@ -56,7 +56,7 @@ import {
   verifyHandlePermission,
   matchFilesInDirectory,
 } from '../../utils/localMediaStore';
-import { HardDrive, Cloud, FolderOpen, FolderKey, ShieldCheck, Globe, BookOpen, AlertTriangle, Lock } from 'lucide-react';
+import { HardDrive, Cloud, FolderOpen, FolderKey, ShieldCheck, Globe, BookOpen, AlertTriangle, Lock, ClipboardPaste } from 'lucide-react';
 
 const EMPTY_TEMPLATE = {
   id: null,
@@ -852,17 +852,156 @@ export default function TemplatesTab({
     input?.click();
   };
 
+  const handleMobilePasteUrlClick = async () => {
+    const extractFirstHttpUrl = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      // Match first http(s) URL even if surrounded by whitespace, quotes, or extra text
+      const m = s.match(/https?:\/\/[^\s"'<>]+/i);
+      return m ? m[0].replace(/[),.;]+$/, '') : '';
+    };
+
+    const extractHtmlMediaUrl = (html) => {
+      const s = String(html || '');
+      const m = s.match(/<(?:img|video|source)[^>]+src=["']([^"']+)["']/i);
+      if (m && /^https?:\/\//i.test(m[1])) return m[1].trim();
+      return '';
+    };
+
+    let foundUrl = '';
+
+    // 1. Try readText() first (works best on Chrome Android / Desktop / iOS with paste prompt)
+    try {
+      const clipText = await navigator.clipboard?.readText?.();
+      foundUrl = extractFirstHttpUrl(clipText);
+    } catch {
+      // fall through to read()
+    }
+
+    // 2. Fallback: read() for text/uri-list, text/html (<img src="...">), or text/plain (iOS Safari)
+    if (!foundUrl && typeof navigator.clipboard?.read === 'function') {
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          if (item.types.includes('text/uri-list')) {
+            const blob = await item.getType('text/uri-list');
+            foundUrl = extractFirstHttpUrl(await blob.text());
+            if (foundUrl) break;
+          }
+          if (item.types.includes('text/html')) {
+            const blob = await item.getType('text/html');
+            foundUrl = extractHtmlMediaUrl(await blob.text());
+            if (foundUrl) break;
+          }
+          if (item.types.includes('text/plain')) {
+            const blob = await item.getType('text/plain');
+            foundUrl = extractFirstHttpUrl(await blob.text());
+            if (foundUrl) break;
+          }
+        }
+      } catch {
+        // clipboard permission denied -> fall back to focusing input below
+      }
+    }
+
+    if (foundUrl) {
+      const exists = (draft.media || []).some(
+        (m) => inferMediaSourceType(m) === 'url' && String(m.url || '').trim() === foundUrl
+      );
+      if (exists) {
+        onNotify?.({
+          type: 'info',
+          title:
+            language === 'th'
+              ? 'ลิงก์ URL นี้อยู่ในรายการสื่อแล้ว'
+              : language === 'lo'
+                ? 'ລິ້ງ URL ນີ້ຢູ່ໃນລາຍການສື່ແລ້ວ'
+                : 'This media URL is already in the list',
+        });
+        return;
+      }
+
+      const isVideo = /\.(mp4|mov|webm)(\?|$)/i.test(foundUrl);
+      let name = 'media-link';
+      try {
+        const last = new URL(foundUrl).pathname.split('/').filter(Boolean).pop();
+        if (last) name = decodeURIComponent(last).slice(0, 60);
+      } catch {
+        // ignore
+      }
+      setDraft((prev) => ({
+        ...prev,
+        media: [
+          ...(prev.media || []),
+          {
+            id: crypto.randomUUID(),
+            name,
+            type: isVideo ? 'video' : 'image',
+            url: foundUrl,
+            source: 'url',
+            source_type: 'url',
+            storage_provider: 'url',
+            origin_label: t('mediaSource.urlOriginLabel'),
+            order: prev.media?.length || 0,
+          },
+        ],
+      }));
+      onNotify?.({
+        type: 'success',
+        title:
+          language === 'th'
+            ? 'วางลิงก์ URL รูป/วิดีโอเรียบร้อยแล้ว'
+            : language === 'lo'
+              ? 'ວາງລິ້ງ URL ຮູບ/ວິດີໂອສຳເລັດແລ້ວ'
+              : 'Media URL pasted and added',
+      });
+      return;
+    }
+
+    // Only jump to the URL input when no URL is present in clipboard or access was blocked
+    const urlInput = document.getElementById('ap-fbd-media-url-input');
+    if (urlInput) {
+      urlInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      urlInput.focus();
+    }
+    onNotify?.({
+      type: 'info',
+      title:
+        language === 'th'
+          ? 'ไม่พบ URL ในคลิปบอร์ด — กรุณาวางลิงก์ในช่องด้านบน'
+          : language === 'lo'
+            ? 'ບໍ່ພົບ URL ໃນຄລິບບອດ — ກະລຸນາວາງລິ້ງໃນຊ່ອງດ້ານເທິງ'
+            : 'No URL found in clipboard — paste your link above',
+    });
+  };
+
   const handleAddMediaUrl = () => {
     const url = mediaUrlInput.trim();
     if (!url) return;
-    const isVideo = /\.(mp4|mov|webm)(\?|$)/i.test(url);
+    const isDataUrl = /^data:(image|video)\//i.test(url);
+    const isVideo = isDataUrl
+      ? /^data:video\//i.test(url)
+      : /\.(mp4|mov|webm|m4v)(\?|#|$)/i.test(url);
+    let name = isVideo ? 'video-link' : 'image-link';
+    if (isDataUrl) {
+      const extMatch = url.match(/^data:(?:image|video)\/([a-z0-9+]+)/i);
+      const ext = extMatch ? extMatch[1].replace('jpeg', 'jpg') : isVideo ? 'mp4' : 'png';
+      name = `pasted-${isVideo ? 'video' : 'image'}.${ext}`;
+    } else {
+      try {
+        const last = new URL(url).pathname.split('/').filter(Boolean).pop();
+        if (last) name = decodeURIComponent(last).slice(0, 32);
+      } catch {
+        name = url.split('/').pop()?.split('?')[0]?.slice(0, 32) || name;
+      }
+    }
     setDraft((prev) => ({
       ...prev,
       media: [
         ...prev.media,
         {
           id: crypto.randomUUID(),
-          name: url.split('/').pop()?.slice(0, 24) || 'media-link',
+          name,
           type: isVideo ? 'video' : 'image',
           url,
           source: 'url',
@@ -894,15 +1033,15 @@ export default function TemplatesTab({
 
     const looksLikeMediaUrl = (raw) => {
       const url = String(raw || '').trim();
+      if (/^data:(image|video)\//i.test(url)) return true;
       if (!/^https?:\/\/\S+$/i.test(url)) return false;
-      if (/^(data|blob):/i.test(url)) return false;
       // Known image/video extensions (with optional query string)
       if (/\.(jpe?g|png|webp|gif|bmp|avif|svg|mp4|mov|webm|m4v)(\?|#|$)/i.test(url)) {
         return true;
       }
       // Common image/video CDNs & Google/Facebook/Cloud hosts
       if (
-        /(googleusercontent\.com|fbcdn\.net|fbsbx\.com|twimg\.com|imgur\.com|cloudinary\.com|unsplash\.com|pexels\.com|drive\.google\.com|cdn\.|images\.|media\.|video\.|encrypted-tbn)/i.test(
+        /(googleusercontent\.com|gstatic\.com|fbcdn\.net|fbsbx\.com|twimg\.com|imgur\.com|cloudinary\.com|unsplash\.com|pexels\.com|drive\.google\.com|cdn\.|images\.|media\.|video\.|encrypted-tbn)/i.test(
           url
         )
       ) {
@@ -917,8 +1056,10 @@ export default function TemplatesTab({
       const pushIfValid = (raw, requireMediaHint = false) => {
         const cleaned = String(raw || '').trim();
         if (!cleaned || cleaned.startsWith('#')) return;
-        if (!/^https?:\/\/\S+$/i.test(cleaned)) return;
-        if (requireMediaHint && !looksLikeMediaUrl(cleaned)) return;
+        const isDataMedia = /^data:(image|video)\//i.test(cleaned);
+        const isHttp = /^https?:\/\/\S+$/i.test(cleaned);
+        if (!isDataMedia && !isHttp) return;
+        if (requireMediaHint && !isDataMedia && !looksLikeMediaUrl(cleaned)) return;
         if (seen.has(cleaned)) return;
         seen.add(cleaned);
         urls.push(cleaned);
@@ -980,10 +1121,21 @@ export default function TemplatesTab({
         e.preventDefault();
         const curOrigin = typeof window !== 'undefined' ? window.location.origin : '';
         const urlItems = freshUrls.map((url, idx) => {
-          const isVideo = /\.(mp4|mov|webm|m4v)(\?|#|$)/i.test(url);
+          const isDataUrl = /^data:(image|video)\//i.test(url);
+          const isVideo = isDataUrl
+            ? /^data:video\//i.test(url)
+            : /\.(mp4|mov|webm|m4v)(\?|#|$)/i.test(url);
+          let name = isVideo ? 'pasted-video' : 'pasted-image';
+          if (isDataUrl) {
+            const extMatch = url.match(/^data:(?:image|video)\/([a-z0-9+]+)/i);
+            const ext = extMatch ? extMatch[1].replace('jpeg', 'jpg') : isVideo ? 'mp4' : 'png';
+            name = `${name}.${ext}`;
+          } else {
+            name = url.split('/').pop()?.split('?')[0]?.slice(0, 32) || name;
+          }
           return {
             id: crypto.randomUUID(),
-            name: url.split('/').pop()?.split('?')[0]?.slice(0, 32) || 'pasted-media',
+            name,
             type: isVideo ? 'video' : 'image',
             url,
             storage_url: url,
@@ -1250,13 +1402,13 @@ export default function TemplatesTab({
           }
         >
         <div
-          className={`sticky z-20 -mx-4 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#dadde1] bg-white/95 px-4 py-3 shadow-xs backdrop-blur-md sm:-mx-6 sm:px-6 lg:rounded-t-[24px] lg:bg-[#f0f2f5]/95 ${
+          className={`sticky z-20 -mx-4 flex items-center justify-between gap-1.5 border-b border-[#dadde1] bg-white/95 px-3 py-2 shadow-xs backdrop-blur-md sm:-mx-6 sm:flex-wrap sm:gap-2.5 sm:px-6 sm:py-3 lg:rounded-t-[24px] lg:bg-[#f0f2f5]/95 ${
             mobileEditorOpen
               ? 'top-0 lg:top-[calc(var(--site-header-height,84px)+4px)]'
               : 'top-[calc(var(--site-header-height,84px)+4px)]'
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="hidden items-center gap-2 sm:flex">
             <span className="rounded-full bg-[#e7f3ff] px-3 py-1 text-xs font-semibold text-[#1877f2]">
               {selectedId ? t('templates.editBadge') : t('templates.newBadge')}
             </span>
@@ -1272,14 +1424,15 @@ export default function TemplatesTab({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full flex-nowrap items-center justify-end gap-1.5 overflow-x-auto sm:w-auto sm:flex-wrap sm:gap-2">
             <button
               type="button"
               onClick={() => onOpenPreview(draft)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#1877f2] bg-white px-4 py-2 text-xs font-semibold text-[#1877f2] transition hover:bg-[#e7f3ff]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#1877f2] bg-white px-2.5 py-1.5 text-[10.5px] font-semibold text-[#1877f2] transition hover:bg-[#e7f3ff] sm:gap-1.5 sm:px-4 sm:py-2 sm:text-xs"
             >
-              <Eye className="h-4 w-4" />
-              {t('templates.previewBtn')}
+              <Eye className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+              <span className="sm:hidden">Preview</span>
+              <span className="hidden sm:inline">{t('templates.previewBtn')}</span>
             </button>
 
             {selectedId && (
@@ -1287,20 +1440,22 @@ export default function TemplatesTab({
                 <button
                   type="button"
                   onClick={handleDuplicate}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#dadde1] bg-white px-3.5 py-2 text-xs font-medium text-[#050505] hover:bg-[#f0f2f5]"
+                  title={t('templates.copyBtn')}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#dadde1] bg-white px-2.5 py-1.5 text-[10.5px] font-medium text-[#050505] hover:bg-[#f0f2f5] sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
                 >
-                  <Copy className="h-3.5 w-3.5" />
-                  {t('templates.copyBtn')}
+                  <Copy className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden xs:inline sm:inline">{t('templates.copyBtn')}</span>
                 </button>
                 <ActionButton
                   type="button"
                   loading={deleting}
                   progressText={t('templates.deletingBtn')}
                   onClick={handleDelete}
-                  className="rounded-full border border-[#e41e3f]/30 bg-white px-3.5 py-2 text-xs font-medium text-[#e41e3f] hover:bg-[#e41e3f]/10"
+                  title={t('templates.deleteBtn')}
+                  className="shrink-0 whitespace-nowrap rounded-full border border-[#e41e3f]/30 bg-white px-2.5 py-1.5 text-[10.5px] font-medium text-[#e41e3f] hover:bg-[#e41e3f]/10 sm:px-3.5 sm:py-2 sm:text-xs"
                 >
-                  <Trash2 className="mr-1 inline h-3.5 w-3.5" />
-                  {t('templates.deleteBtn')}
+                  <Trash2 className="inline h-3.5 w-3.5 sm:mr-1" />
+                  <span className="hidden sm:inline">{t('templates.deleteBtn')}</span>
                 </ActionButton>
               </>
             )}
@@ -1310,9 +1465,9 @@ export default function TemplatesTab({
               loading={saving}
               disabled={saving}
               progressText={saveProgress || t('common.saving')}
-              className="rounded-full bg-[#1877f2] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#166fe5] disabled:opacity-70"
+              className="ml-auto shrink-0 whitespace-nowrap rounded-full bg-[#1877f2] px-3.5 py-1.5 text-[10.5px] font-semibold text-white shadow-sm hover:bg-[#166fe5] disabled:opacity-70 sm:ml-0 sm:px-5 sm:py-2 sm:text-xs"
             >
-              <Save className="mr-1 inline h-4 w-4" />
+              <Save className="mr-1 inline h-3.5 w-3.5 sm:h-4 sm:w-4" />
               {t('templates.saveBtn')}
             </ActionButton>
           </div>
@@ -1789,19 +1944,28 @@ export default function TemplatesTab({
               })()}
           </div>
 
-          {/* Optional URL input */}
+          {/* Optional URL input (Enter adds URL to grid instead of submitting the entire Template form) */}
           <div className="flex gap-2">
             <input
-              type="url"
+              id="ap-fbd-media-url-input"
+              type="text"
+              inputMode="url"
               value={mediaUrlInput}
               onChange={(e) => setMediaUrlInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleAddMediaUrl();
+                }
+              }}
               placeholder={t('templates.mediaUrlPlaceholder')}
               className="flex-1 rounded-xl border border-[#dadde1] bg-[#f0f2f5]/60 px-3 py-1.5 text-xs outline-none focus:border-[#1877f2] focus:bg-white"
             />
             <button
               type="button"
               onClick={handleAddMediaUrl}
-              className="rounded-xl border border-[#dadde1] bg-white px-3 py-1.5 text-xs font-medium text-[#050505] hover:bg-[#f0f2f5]"
+              className="shrink-0 whitespace-nowrap rounded-xl border border-[#dadde1] bg-white px-3 py-1.5 text-xs font-medium text-[#050505] hover:bg-[#f0f2f5]"
             >
               {t('templates.addUrlBtn')}
             </button>
@@ -1939,31 +2103,28 @@ export default function TemplatesTab({
 
             <MediaSortableGrid
               leadingSlot={
-                isMobileOrTablet && mediaSource === 'local' ? (
+                isMobileOrTablet ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      setDraft((prev) => ({ ...prev, media_source: 'cloud' }));
-                      notifyMobileLocalBlocked();
-                    }}
-                    className="flex aspect-square flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-[#dadde1] bg-[#f8fafc] p-2.5 text-center transition hover:border-[#f5b914] hover:bg-[#fffbeb]"
+                    onClick={handleMobilePasteUrlClick}
+                    className="group flex aspect-square cursor-pointer touch-manipulation flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-[#1877f2]/60 bg-[#e7f3ff]/60 p-2.5 text-center transition hover:border-[#1877f2] hover:bg-[#e7f3ff] active:scale-[0.98]"
                   >
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#e4e6eb] text-[#65676b]">
-                      <Lock className="h-4 w-4" />
+                    <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1877f2] text-white shadow-xs transition group-hover:scale-105">
+                      <ClipboardPaste className="h-5 w-5" />
                     </span>
-                    <span className="text-[10.5px] font-bold leading-snug text-[#4b5563]">
+                    <span className="text-[11px] font-bold leading-snug text-[#0b4ea2]">
                       {language === 'th'
-                        ? 'ปิด Local บนมือถือ'
+                        ? 'วางลิงก์ URL'
                         : language === 'lo'
-                          ? 'ປິດ Local ເທິງມືຖື'
-                          : 'Local disabled'}
+                          ? 'ວາງລິ້ງ URL'
+                          : 'Paste URL'}
                     </span>
-                    <span className="text-[9.5px] font-medium leading-tight text-[#1877f2]">
+                    <span className="text-[9.5px] leading-tight text-[#1877f2]">
                       {language === 'th'
-                        ? 'แตะเพื่อสลับใช้ MEGA / URL'
+                        ? 'แตะเพื่อวางจากคลิปบอร์ด'
                         : language === 'lo'
-                          ? 'ກົດເພື່ອໃຊ້ MEGA / URL'
-                          : 'Tap to switch to MEGA / URL'}
+                          ? 'ແຕະເພື່ອວາງຈາກຄລິບບອດ'
+                          : 'Tap to paste link'}
                     </span>
                   </button>
                 ) : (

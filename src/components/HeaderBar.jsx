@@ -116,17 +116,17 @@ export default function HeaderBar({
     <>
       <header
         ref={headerRef}
-        className={`fixed inset-x-0 top-0 z-40 px-2 sm:px-3.5 lg:px-4 transition-[padding] duration-200 ease-out ${scrolled ? 'pt-1.5 lg:pt-2' : 'pt-2 sm:pt-2.5'
+        className={`fixed inset-x-0 top-0 z-[55] px-2 sm:px-3.5 lg:px-4 transition-[padding] duration-200 ease-out ${scrolled ? 'pt-1.5 lg:pt-2' : 'pt-2 sm:pt-2.5'
           }`}
       >
         <div
-          className={`mx-auto flex max-w-[1320px] items-center justify-between gap-1.5 overflow-hidden rounded-2xl border bg-white/95 backdrop-blur-md transition-[shadow,border-color,padding,background-color] duration-200 ease-out sm:gap-2 lg:rounded-full ${scrolled
+          className={`mx-auto flex max-w-[1320px] items-center justify-between gap-1.5 overflow-visible rounded-2xl border bg-white/95 backdrop-blur-md transition-[shadow,border-color,padding,background-color] duration-200 ease-out sm:gap-2 lg:rounded-full ${scrolled
             ? 'border-[#dadde1] px-2.5 py-1.5 shadow-md lg:px-3 lg:py-1.5'
             : 'border-[#dadde1] px-2.5 py-1.5 shadow-sm sm:px-3 sm:py-2 lg:px-3.5 lg:py-1.5'
             }`}
         >
           {/* Left: AP-FBD Logo Mark + Wordmark + DB Badge */}
-          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+          <div className="relative z-10 flex min-w-0 items-center gap-2 sm:gap-2.5">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#f0f2f5] p-1 ring-1 ring-[#dadde1] sm:h-9 sm:w-9 sm:rounded-2xl xl:h-10 xl:w-10">
               <img
                 src="/logo.png"
@@ -239,7 +239,7 @@ export default function HeaderBar({
           </nav>
 
           {/* Right: Language Switcher + Extension Status Dot + Login/Logout */}
-          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          <div className="relative z-20 flex shrink-0 items-center gap-1 sm:gap-1.5">
             <LanguageSwitcher />
 
             {extensionConnected ? (() => {

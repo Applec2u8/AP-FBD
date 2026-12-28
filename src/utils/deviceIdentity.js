@@ -268,6 +268,7 @@ export function getCurrentDeviceIdentity(userId = null) {
   const originHint = typeof window !== 'undefined' ? window.location.origin : '';
   return {
     device_id: deviceId,
+    device_type: browser.deviceType || detectDeviceType(),
     browser_key: browser.key,
     browser_display_name: browser.displayName,
     browser_short_name: browser.shortName,

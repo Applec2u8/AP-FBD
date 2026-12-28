@@ -62,19 +62,23 @@ export default function LanguageSwitcher() {
       }
     }
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
   }, []);
 
   const current = LOCALES.find((l) => l.code === locale) || LOCALES[1];
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative z-30">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="inline-flex items-center gap-1.5 rounded-full border border-[#dadde1] bg-[#f0f2f5] px-2.5 py-1.5 text-xs font-semibold text-[#050505] transition hover:bg-[#e4e6eb]"
+        className="inline-flex touch-manipulation items-center gap-1.5 rounded-full border border-[#dadde1] bg-[#f0f2f5] px-2.5 py-1.5 text-xs font-semibold text-[#050505] transition hover:bg-[#e4e6eb]"
       >
         <FlagIcon code={current.code} />
         <span>{current.label}</span>
@@ -84,7 +88,7 @@ export default function LanguageSwitcher() {
       {open && (
         <div
           role="listbox"
-          className="absolute right-0 z-50 mt-2 w-40 overflow-hidden rounded-2xl border border-[#dadde1] bg-white p-1.5 shadow-xl"
+          className="absolute right-0 z-[70] mt-2 w-40 overflow-hidden rounded-2xl border border-[#dadde1] bg-white p-1.5 shadow-xl"
         >
           {LOCALES.map((item) => {
             const active = item.code === locale;
